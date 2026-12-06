@@ -40,6 +40,7 @@ public sealed class StageSelectionSession : MonoBehaviour
     public event Action Changed;
     public event Action<int> StageSelected;
     public event Action<int> StageStarted;
+    public event Action KitchenOpenedForStage;
     public event Action<StageStopPacket> StageStopped;
     public event Action<StageResultPacket> StageResultReceived;
     public event Action LobbyMoveReceived;
@@ -188,6 +189,7 @@ public sealed class StageSelectionSession : MonoBehaviour
         NextStagePreviewId = 0;
         IsStageRunning = true;
         Changed?.Invoke();
+        KitchenOpenedForStage?.Invoke();
     }
 
     private void OnDisable()

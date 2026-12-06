@@ -448,7 +448,7 @@ public class PlayerInteract
         HeldObj = target;
     }
 
-    public void ApplyThrown(CatchableObj target)
+    public void ApplyThrown(CatchableObj target, bool isThrow)
     {
         if (target == null || HeldObj != target) return;
         CancelThrowPreparation();
@@ -457,6 +457,8 @@ public class PlayerInteract
 
         brain.ActionController.CancelAction();
         HeldObj = null;
+        if (isThrow)
+            RoomHudSession.Instance.RecordStageCount(brain.PlayerId, Define.eStageCountStat.ObjectThrown);
     }
     #endregion
 

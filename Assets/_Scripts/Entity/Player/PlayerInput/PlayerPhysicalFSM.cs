@@ -42,7 +42,7 @@ public class PlayerPhysicalFSM
         }
     }
 
-    public void EnterRagdoll()
+    public void EnterRagdoll(bool countAsStun)
     {
         if (CurrentMode != PlayerPhysicalMode.Default)
         {
@@ -52,6 +52,8 @@ public class PlayerPhysicalFSM
         recoveryElapsed = 0f;
         brain.Health.SetRagdollActive(true);
         SetMode(PlayerPhysicalMode.Ragdoll);
+        if (countAsStun)
+            RoomHudSession.Instance.RecordStageCount(brain.PlayerId, Define.eStageCountStat.PlayerStunned);
     }
 
     public void ResetForRespawn()

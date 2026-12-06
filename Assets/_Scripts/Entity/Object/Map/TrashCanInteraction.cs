@@ -213,7 +213,11 @@ public sealed class TrashCanInteraction : MapObjInteraction, IEntityParentReceiv
             insidePlayers[packet.PlayerId] = player;
             if (PlayerSpawnManager.Instance.IsMine(packet.PlayerId))
             {
-                if (!alreadyInside) player.Interact?.ForceDropHeld();
+                if (!alreadyInside)
+                {
+                    RoomHudSession.Instance.RecordStageCount(packet.PlayerId, Define.eStageCountStat.FellIntoTrashCan);
+                    player.Interact?.ForceDropHeld();
+                }
                 RequestProcessing();
             }
         }

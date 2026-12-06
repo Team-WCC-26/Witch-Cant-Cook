@@ -148,7 +148,8 @@ public sealed class PlayerNetworkRouter : MonoBehaviour
         pendingHealth.Remove(playerId);
         if (pending.Respawn)
         {
-            if (player.StateResolver is LocalPlayerStateResolver local) local.EnterRagdoll();
+            if (player.StateResolver is LocalPlayerStateResolver local)
+                local.EnterRagdoll(countAsStun: true);
             player.Health.RestoreFromServerRespawn();
         }
         // Only HP received after a queued respawn is retained here.

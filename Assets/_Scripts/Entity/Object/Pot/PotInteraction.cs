@@ -909,6 +909,7 @@ public class PotInteraction : MapObjInteraction,
         if (!trappedPlayers.Contains(player))
         {
             trappedPlayers.Add(player);
+            RoomHudSession.Instance.RecordStageCount(packet.PlayerId, Define.eStageCountStat.FellIntoPot);
             if (state == PotState.Ejecting)
                 playerEnteredDuringEjection = true;
             else

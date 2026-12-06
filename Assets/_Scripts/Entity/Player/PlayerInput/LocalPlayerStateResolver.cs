@@ -117,9 +117,9 @@ public sealed class LocalPlayerStateResolver : PlayerStateResolver
     }
 
     // Request the local ragdoll state.
-    public void EnterRagdoll()
+    public void EnterRagdoll(bool countAsStun)
     {
-        physicalFSM.EnterRagdoll();
+        physicalFSM.EnterRagdoll(countAsStun);
     }
 
     // Pause or resume ragdoll recovery.

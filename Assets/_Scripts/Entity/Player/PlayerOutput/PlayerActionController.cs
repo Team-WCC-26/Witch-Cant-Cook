@@ -54,7 +54,7 @@ public class PlayerActionController
     public void LaunchRagdoll(Vector3 pos, Vector3 impulse)
     {
         if (brain.StateResolver is not LocalPlayerStateResolver resolver) return;
-        resolver.EnterRagdoll();
+        resolver.EnterRagdoll(countAsStun: true);
 
         brain.Rocket?.StopFlight();
         brain.Interact.CancelPendingAttackImpact();
@@ -68,7 +68,7 @@ public class PlayerActionController
     public void ApplyRagdollBlast(Vector3 impulse, Vector3 angularVelocity)
     {
         if (brain.StateResolver is not LocalPlayerStateResolver resolver) return;
-        resolver.EnterRagdoll();
+        resolver.EnterRagdoll(countAsStun: false);
         brain.Rocket?.StopFlight();
         brain.Interact.CancelPendingAttackImpact();
         brain.Interact.ForceDropHeld();

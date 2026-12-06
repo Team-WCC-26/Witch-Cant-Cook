@@ -156,11 +156,17 @@ public class ObjectNetworkRouter : MonoBehaviour
         if (spawnManager == null) return;
 
         float duration = packet.BlindDurationMs / 1000f;
+        bool recordedLocalHit = false;
         foreach (string playerId in packet.PlayerIds)
         {
             if (string.IsNullOrEmpty(playerId) ||
                 !spawnManager.TryGetPlayer(playerId, out PlayerBrain player) || player == null) continue;
             player.EffectController.ApplyBlind(duration);
+            if (!recordedLocalHit && spawnManager.IsMine(playerId))
+            {
+                RoomHudSession.Instance.RecordStageCount(playerId, Define.eStageCountStat.HitBySquidInk);
+                recordedLocalHit = true;
+            }
         }
     }
 
@@ -359,7 +365,7 @@ public class ObjectNetworkRouter : MonoBehaviour
         detachedThrowParents.Remove(packet.EntityId);
 
         NotifyParent(previousParentId, catchable, false);
-        catchable.Holder?.Interact.ApplyThrown(catchable);
+        catchable.Holder?.Interact.ApplyThrown(catchable, packet.Velocity != System.Numerics.Vector3.Zero);
         catchable.ParentEntityId = 0;
         catchable.ApplyThrow(packet);
     }

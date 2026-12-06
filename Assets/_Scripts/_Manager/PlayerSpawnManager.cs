@@ -242,6 +242,7 @@ public sealed class PlayerSpawnManager : Singleton<PlayerSpawnManager>
         Physics.SyncTransforms();
         if (IsMine(playerId))
         {
+            RoomHudSession.Instance.StageLogs.InvalidateKitchenDistanceSample();
             player.CameraController?.ResetForRespawn(point.rotation);
             BindCamera(player);
             if (virtualCamera != null)

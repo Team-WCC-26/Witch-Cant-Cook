@@ -48,6 +48,23 @@ public class Define
         CookingSubmit = 100,
     }
 
+    public enum eStageCountStat
+    {
+        IngredientPrepped,     // 재료 하나의 손질을 완료했을 때
+        CorrectDishMade,       // 레시피에 맞는 요리를 완성했을 때
+        WrongDishMade,         // 레시피에 맞지 않는 요리를 완성했을 때
+        DishSubmitted,         // 음식 제출이 성공했을 때
+        PlayerStunned,         // 플레이어가 새로 기절 상태에 들어갔을 때
+        ObjectThrown,          // 들고 있던 물건을 던졌을 때
+        FellIntoPot,           // 마녀의 솥에 빠졌을 때
+        TrappedInOven,         // 오븐 안에 있는 플레이어가 닫힌 문에 갇혔을 때
+        FellIntoTrashCan,      // 쓰레기통에 빠졌을 때
+        CornExplosionCaused,   // 플레이어가 옥수수 폭발을 일으켰을 때
+        HitBySquidInk,         // 오징어 먹물에 맞았을 때
+        NalchiStunned,         // 플레이어가 날치를 기절시켰을 때
+        IngredientBroken,      // 플레이어가 재료를 깨뜨렸을 때
+    }
+
     public static bool TryGetToolId(EntityCategory category, out eToolId toolId)
     {
         switch (category)
