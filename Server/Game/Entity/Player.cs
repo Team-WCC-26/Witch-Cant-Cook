@@ -79,7 +79,9 @@ public class Player : Entity
     }
 
     // 코스튬 상태 (변경 시 즉시 브로드캐스트되고, 참가자 간 동기화에 사용된다 — 틱 동기화 대상은 아니다)
-    public CostumeData Costume { get; set; }
+    // null은 거울에서 확정한 적 없음을 뜻한다: 모든 슬롯이 0인 값(옷을 모두 벗고 확정)과
+    // 구분하기 위해 참가 시점 동기화에서는 null인 플레이어의 코스튬을 전송하지 않는다 (기본 외형 유지)
+    public CostumeData? Costume { get; set; }
 
     // 연결 상태 (재접속/유예 판정과 전송 분기에 사용, 크로스 스레드에서 읽힌다)
     public volatile PlayerConnectionState ConnectionState = PlayerConnectionState.Live;

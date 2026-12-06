@@ -647,7 +647,9 @@ public class Room
 
     /// <summary>
     /// 참가 시점 코스튬 동기화: 저장된 기존 플레이어들의 코스튬을 새 참가자에게 보내고,
-    /// 새 참가자의 저장된 코스튬(이전 룸/재접속 전 값)을 기존 플레이어들에게 알린다
+    /// 새 참가자의 저장된 코스튬(이전 룸/재접속 전 값)을 기존 플레이어들에게 알린다.
+    /// 저장된 코스튬이 없는(거울에서 확정한 적 없는) 플레이어는 전송을 생략한다 —
+    /// 모든 슬롯이 0인 기본값을 보내면 받는 클라가 '옷을 모두 벗은 상태'로 적용해버린다
     /// <para/> 사용시 PushJob안에 넣어줘야 함
     /// </summary>
     public void SyncCostumes(Player player)
@@ -656,21 +658,41 @@ public class Room
         {
             if (ReferenceEquals(roomPlayer, player)) continue;
 
-            CostumeChangePacket joinerPacket = new()
+            if (player.Costume is CostumeData joinerCostume)
+            {
+                CostumeChangePacket joinerPacket = new()
+                {
+                    PlayerId = player.PlayerId,
+                    Costume = joinerCostume
+                };
+
+                roomPlayer.Send(PacketSerializer.Serialize(joinerPacket, true));
+            }
+
+            if (roomPlayer.Costume is CostumeData existingCostume)
+            {
+                CostumeChangePacket existingPacket = new()
+                {
+                    PlayerId = roomPlayer.PlayerId,
+                    Costume = existingCostume
+                };
+
+                player.Send(PacketSerializer.Serialize(existingPacket, true));
+            }
+        }
+
+        // 재입장/재접속한 본인에게도 저장된 코스튬을 되돌려 보낸다:
+        // 클라는 참가 시 플레이어를 기본 외형으로 다시 만들므로, 확정한 코스튬을 본인 화면에도
+        // 복원하지 않으면 상대 화면과의 외형 불일치가 남는다
+        if (player.Costume is CostumeData selfCostume)
+        {
+            CostumeChangePacket selfPacket = new()
             {
                 PlayerId = player.PlayerId,
-                Costume = player.Costume
+                Costume = selfCostume
             };
 
-            roomPlayer.Send(PacketSerializer.Serialize(joinerPacket, true));
-
-            CostumeChangePacket existingPacket = new()
-            {
-                PlayerId = roomPlayer.PlayerId,
-                Costume = roomPlayer.Costume
-            };
-
-            player.Send(PacketSerializer.Serialize(existingPacket, true));
+            player.Send(PacketSerializer.Serialize(selfPacket, true));
         }
     }
 
