@@ -26,7 +26,7 @@ public class Oven() : CookingTool(new MultiSlotStorage()), IFixedTool
         return true;
     }
 
-    public override bool Insert(Entity entity)
+    public override bool Insert(Entity entity, Player? byPlayer = null)
     {
         if (entity is IFixedTool) return false;
         if (!_storage.TryInsert(entity)) return false;

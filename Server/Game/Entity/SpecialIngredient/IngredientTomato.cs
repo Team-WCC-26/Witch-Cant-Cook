@@ -50,7 +50,7 @@ public sealed class IngredientTomato : IngredientBehaviour, IPickupHandler, IDro
         return null;
     }
 
-    public byte[]? OnCollision()
+    public byte[]? OnCollision(Player? reporter)
     {
         if (!_active || _stunned) return null;
 

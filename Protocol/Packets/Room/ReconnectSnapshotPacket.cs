@@ -209,4 +209,5 @@ public partial class StageResultSnapshot
     public int PendingMoney { get; set; } // 획득 예정량 (정산 확정분)
     public int Money { get; set; }        // 최종 보유량 (정산 후)
     public bool IsSuccess { get; set; }   // 스테이지 성공 여부
+    public List<PlayerTitleResult> PlayerTitles { get; set; } = new(); // 플레이어별 칭호 결과 (노출 순서대로)
 }

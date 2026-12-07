@@ -22,9 +22,9 @@ public class Stove() : ContainerTool(new SingleSlotStorage()), IFixedTool
         return Insert(player.HoldingEntity);
     }
 
-    public override bool Insert(Entity entity)
+    public override bool Insert(Entity entity, Player? byPlayer = null)
     {
-        if (entity is Pan pan && base.Insert(pan))
+        if (entity is Pan pan && base.Insert(pan, byPlayer))
         {
             pan.Parent = this;
 

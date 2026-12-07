@@ -191,6 +191,9 @@ public enum PacketId : ushort // 명명 규칙 request/response로 할지 C_/S_�
     C_CostumeChange = 434,
     S_CostumeChange = 435,
 
+    // 칭호
+    C_TitleStatReport = 436,
+
     // 기타 패킷 (00~)
     // ...
 }

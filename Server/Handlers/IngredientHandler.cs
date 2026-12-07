@@ -27,6 +27,34 @@ public class IngredientHandler : PacketHandlerBase
         });
     }
 
+    [PacketHandler(PacketId.C_IngredientCollision)]
+    public static void CollideIngredient(Session session, PacketPackageInfo package)
+    {
+        var packet = DeSerialize<IngredientCollisionPacket>(package.Body);
+
+        session.Player.PushGameplayJob(session, room =>
+        {
+            if (!room.Entities.TryGetValue(packet.EntityId, out var entity)) return;
+            if (entity is not Ingredient ingredient || ingredient.IsDestroyed) return;
+
+            ingredient.OnCollision(session.Player);
+        });
+    }
+
+    [PacketHandler(PacketId.C_IngredientDistanceResponse)]
+    public static void IngredientDistanceResponse(Session session, PacketPackageInfo package)
+    {
+        var packet = DeSerialize<IngredientDistanceResponsePacket>(package.Body);
+
+        session.Player.PushGameplayJob(session, room =>
+        {
+            if (!room.Entities.TryGetValue(packet.EntityId, out var entity)) return;
+            if (entity is not Ingredient ingredient || ingredient.IsDestroyed) return;
+
+            ingredient.IngredientBehaviour?.OnDistanceResponse(session.Player, packet.Distance);
+        });
+    }
+
     //[PacketHandler(PacketId.C_CookStart)]
     //public static void StartCook(Session session, PacketPackageInfo package)
     //{

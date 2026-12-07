@@ -41,10 +41,10 @@ public class CounterTop() : ContainerTool(new SingleSlotStorage()), IFixedTool
         return true;
     }
 
-    public override bool Insert(Entity entity)
+    public override bool Insert(Entity entity, Player? byPlayer = null)
     {
         if (entity is Ingredient ingraedient && !ingraedient.Stat.CanAttachToCounterTop) return false;
 
-        return base.Insert(entity);
+        return base.Insert(entity, byPlayer);
     }
 }

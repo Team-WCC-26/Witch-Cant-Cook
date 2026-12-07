@@ -40,7 +40,7 @@ public sealed class IngredientSquid : IngredientBehaviour, IPickupHandler, IDrop
         return null;
     }
 
-    public byte[]? OnCollision()
+    public byte[]? OnCollision(Player? reporter)
     {
         if (!TryBeginSpray()) return null;
 
@@ -94,6 +94,9 @@ public sealed class IngredientSquid : IngredientBehaviour, IPickupHandler, IDrop
             if (distance > _inkRadius) continue;
 
             packet.PlayerIds.Add(player.PlayerId);
+
+            // 먹물을 맞은 플레이어에게 칭호 스탯을 카운트한다
+            Ingredient.Room.AddTitleStat(player, TitleStatType.InkHitCount, 1);
         }
 
         if (packet.PlayerIds.Count == 0) return;

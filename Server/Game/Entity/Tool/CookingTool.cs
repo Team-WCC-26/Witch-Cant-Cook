@@ -176,11 +176,11 @@ public abstract class CookingTool(IContainerStorage storage) : ContainerTool(sto
         return true;
     }
 
-    public override bool Insert(Entity entity)
+    public override bool Insert(Entity entity, Player? byPlayer = null)
     {
         if (entity is not Ingredient _) return false;
 
-        return base.Insert(entity);
+        return base.Insert(entity, byPlayer);
     }
 
     protected virtual void Cook()

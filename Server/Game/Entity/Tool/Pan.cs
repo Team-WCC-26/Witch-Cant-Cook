@@ -44,9 +44,9 @@ public class Pan() : CookingTool(new SingleSlotStorage())
         return Insert(player.HoldingEntity);
     }
 
-    public override bool Insert(Entity entity)
+    public override bool Insert(Entity entity, Player? byPlayer = null)
     {
-        if (!base.Insert(entity)) return false;
+        if (!base.Insert(entity, byPlayer)) return false;
 
         StartCook();
 
