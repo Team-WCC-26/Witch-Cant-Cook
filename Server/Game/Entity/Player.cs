@@ -79,7 +79,12 @@ public class Player : Entity
     }
 
     // 코스튬 상태 (변경 시 즉시 브로드캐스트되고, 참가자 간 동기화에 사용된다 — 틱 동기화 대상은 아니다)
-    public CostumeData Costume { get; set; }
+    // null은 거울에서 확정한 적 없음을 뜻한다: 모든 슬롯이 0인 값(옷을 모두 벗고 확정)과
+    // 구분하기 위해 참가 시점 동기화에서는 null인 플레이어의 코스튬을 전송하지 않는다 (기본 외형 유지)
+    public CostumeData? Costume { get; set; }
+
+    // 요리 칭호 스탯 카운터 (Player는 재접속 시 재사용되므로 유예/재접속 중에도 누적값이 유지된다)
+    public PlayerTitleStat TitleStat { get; } = new();
 
     // 연결 상태 (재접속/유예 판정과 전송 분기에 사용, 크로스 스레드에서 읽힌다)
     public volatile PlayerConnectionState ConnectionState = PlayerConnectionState.Live;
@@ -91,6 +96,14 @@ public class Player : Entity
     private float _ping;
     private Vector3 _position;
     private Quaternion _rotation;
+
+    // 이동 거리 측정에서 순간이동(리스폰 텔레포트)으로 판정할 위치 델타 임계값 (m)
+    // 클라 이동 패킷이 0.05s 주기라 최대 이동 속도 기준 1패킷당 이동거리보다 충분히 큰 값으로 잡는다
+    // 주의: 래그돌 넘어짐/폭발 넉백 등으로 생긴 큰 델타와는 구분할 수 없는 근사치다
+    private const float MoveDeltaTeleportThreshold = 3f;
+
+    // 리스폰(서버 주도 순간이동) 다음의 큰 위치 델타를 이동 거리 측정에서 제외하기 위한 플래그
+    private bool _skipNextMoveDelta;
 
     private PacketBatch _batch = new();        // 라이브 증분 배치
     private PacketBatch _pendingBatch = new(); // 재접속 ACK 전 증분 보관 배치
@@ -115,6 +128,22 @@ public class Player : Entity
 
         Parent = null;
         Hp = MaxHp;
+        _skipNextMoveDelta = false;
+    }
+
+    // 리스폰 순간이동 다음의 큰 위치 델타를 이동 거리 측정에서 제외한다
+    // 플래그가 설정돼 있고 델타가 순간이동 임계값 이상일 때만 소비한다 (해제 후 true 반환)
+    // 임계 미만의 델타(래그돌 상태의 소규모 이동 포함)는 플래그를 유지한 채 false 반환으로 정상 카운트된다
+    // 플래그가 남아 있으면(리스폰 텔레포트 델타가 임계 미만) 다음 큰 델타 1회를 스킵할 수 있으나,
+    // 그런 큰 델타는 사실상 리스폰/이동 불가 상황뿐이고 스테이지 시작 시 TitleStat 초기화와 함께 자연 정리된다
+    public bool ConsumeSkipNextMoveDelta(float delta)
+    {
+        if (!_skipNextMoveDelta) return false;
+        if (delta < MoveDeltaTeleportThreshold) return false;
+
+        _skipNextMoveDelta = false;
+
+        return true;
     }
 
     // 일반 전송: 연결 상태에 따라 직접 전송하거나 pending 배치에 보관/폐기한다 (ACK 게이팅 준수)
@@ -219,7 +248,11 @@ public class Player : Entity
     // 리스폰: 소유/부모 정보를 초기화하고 클라의 고정 스폰포인트로 되돌리도록 패킷 전송
     public void Respawn()
     {
+        TitleStat.Add(TitleStatType.KnockoutCount, 1); // 기절(HP 0 부활, Kill 포함) 횟수를 카운트한다
+
         Init();
+
+        _skipNextMoveDelta = true; // 리스폰 순간이동 다음의 첫 이동 델타는 이동 거리 측정에서 제외한다
 
         if (Room == null) return;
 

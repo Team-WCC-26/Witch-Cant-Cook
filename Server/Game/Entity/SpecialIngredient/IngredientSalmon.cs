@@ -44,7 +44,7 @@ public sealed class IngredientSalmon : IngredientBehaviour, IPickupHandler, IDro
         return null;
     }
 
-    public byte[]? OnCollision()
+    public byte[]? OnCollision(Player? reporter)
     {
         if (_stunned) return null;
 
@@ -52,6 +52,13 @@ public sealed class IngredientSalmon : IngredientBehaviour, IPickupHandler, IDro
         _flying = false;
         Cancel(ref _flyTimer);
         Cancel(ref _stunTimer);
+
+        // 기절 전환을 일으킨 플레이어에게 칭호 스탯을 귀속한다
+        if (reporter != null)
+        {
+            Ingredient.Room.AddTitleStat(reporter, TitleStatType.SalmonStunCount, 1);
+        }
+
         _stunTimer = Schedule(_stunDurationMs, this, static salmon => salmon.RecoverFromStun());
 
         return Serialize(new IngredientActivationPacket

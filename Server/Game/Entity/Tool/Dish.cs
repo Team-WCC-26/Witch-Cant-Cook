@@ -15,7 +15,7 @@ public class Dish() : ContainerTool(new SingleSlotStorage())
         return true;
     }
 
-    public override bool Insert(Entity entity)
+    public override bool Insert(Entity entity, Player? byPlayer = null)
     {
         if (Parent is Pot pot && pot.IsCooking) return false; // 조리 중인 Dish에는 삽입 불가
         if (entity is not Ingredient ingredient) return false;

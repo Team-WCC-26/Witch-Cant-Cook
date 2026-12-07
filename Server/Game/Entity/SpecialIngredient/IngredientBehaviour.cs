@@ -191,5 +191,6 @@ public interface IDropHandler
 
 public interface ICollisionHandler
 {
-    byte[]? OnCollision();
+    // reporter: 충돌(기절/폭발 등)을 일으킨 플레이어 (관측 불가면 null)
+    byte[]? OnCollision(Player? reporter);
 }

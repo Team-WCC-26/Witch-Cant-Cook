@@ -15,7 +15,8 @@ public class CookingSubmit() : ContainerTool(new MultiSlotStorage())
             if (entity is not Dish dish) continue;
             if (dish.Ingredient is not Ingredient ingredient) continue;
 
-            Room.SubmitDish(ingredient.IngredientId);
+            // 제출 스탯은 Room.SubmitDish에서만 카운트한다 (중복 카운트 방지)
+            Room.SubmitDish(ingredient.IngredientId, player);
             ingredient.Destroy();   // 접시의 SingleSlotStorage에서 제거되어 빈 접시가 된다
         }
 

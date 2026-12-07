@@ -44,7 +44,7 @@ public class EntityHandler : PacketHandlerBase
             if (!room.Entities.TryGetValue(packet.SubjectEntityId, out var subject) || subject.IsDestroyed) return;
             if (subject.Parent is Player holder && holder != session.Player) return;
 
-            room.InsertEntity(packet.TargetEntityId, packet.SubjectEntityId);
+            room.InsertEntity(packet.TargetEntityId, packet.SubjectEntityId, session.Player);
         });
     }
 
@@ -77,34 +77,6 @@ public class EntityHandler : PacketHandlerBase
     //    });
     //}
 
-    [PacketHandler(PacketId.C_IngredientCollision)]
-    public static void CollideIngredient(Session session, PacketPackageInfo package)
-    {
-        var packet = DeSerialize<IngredientCollisionPacket>(package.Body);
-
-        session.Player.PushGameplayJob(session, room =>
-        {
-            if (!room.Entities.TryGetValue(packet.EntityId, out var entity)) return;
-            if (entity is not Ingredient ingredient || ingredient.IsDestroyed) return;
-
-            ingredient.OnCollision();
-        });
-    }
-
-    [PacketHandler(PacketId.C_IngredientDistanceResponse)]
-    public static void IngredientDistanceResponse(Session session, PacketPackageInfo package)
-    {
-        var packet = DeSerialize<IngredientDistanceResponsePacket>(package.Body);
-
-        session.Player.PushGameplayJob(session, room =>
-        {
-            if (!room.Entities.TryGetValue(packet.EntityId, out var entity)) return;
-            if (entity is not Ingredient ingredient || ingredient.IsDestroyed) return;
-
-            ingredient.IngredientBehaviour?.OnDistanceResponse(session.Player, packet.Distance);
-        });
-    }
-
     [PacketHandler(PacketId.C_EntityThrow)]
     public static void ThrowEntity(Session session, PacketPackageInfo package)
     {
@@ -117,6 +89,10 @@ public class EntityHandler : PacketHandlerBase
             if (entity.Parent is not Player holder || holder != session.Player) return;
 
             entity.Parent = null;
+
+            // 검증 통과 후 던진 횟수를 칭호 스탯으로 카운트한다
+            room.AddTitleStat(session.Player, TitleStatType.ThrowCount, 1);
+
             room.BroadCast(PacketSerializer.Serialize(packet, true));
 
             // 재접속 유예 창 재생 목록 기록 (같은 샤드 작업 안에서 관측만 수행)

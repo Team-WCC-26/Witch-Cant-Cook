@@ -68,6 +68,9 @@ public class Ingredient() : Entity, ICookable, IInteractable
 
         if (player.HoldingEntity is Knife knife)
         {
+            // 칼로 때릴 때마다 재료 손질 스탯을 카운트한다 (매 타격 1회)
+            Room.AddTitleStat(player, TitleStatType.ChopCount, 1);
+
             Hp += knife.Damage;
 
             if (Hp >= Stat.Hp) return TryCook(IngredientState.Cut);
@@ -129,11 +132,11 @@ public class Ingredient() : Entity, ICookable, IInteractable
         }
     }
 
-    public void OnCollision()
+    public void OnCollision(Player? reporter)
     {
         if (IngredientBehaviour is ICollisionHandler handler)
         {
-            BroadCastResult(handler.OnCollision());
+            BroadCastResult(handler.OnCollision(reporter));
         }
     }
 

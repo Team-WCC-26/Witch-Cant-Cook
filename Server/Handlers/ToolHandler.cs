@@ -69,7 +69,7 @@ public class ToolHandler : PacketHandlerBase
 
         session.Player.PushGameplayJob(session, room =>
         {
-            room.ServeDish(packet.EntityId);
+            room.ServeDish(packet.EntityId, session.Player);
         });
     }
 

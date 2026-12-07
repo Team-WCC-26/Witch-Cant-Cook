@@ -76,6 +76,11 @@ public class Room
     // 마지막 정산 결과 (확인 대기 중 재접속한 플레이어의 스냅샷 동기화용)
     private StageResultSnapshot? _lastStageResult;
 
+    // 칭호 스탯 수집 윈도우 (스테이지 시작~정산 사이의 주방 활동을 카운트한다)
+    // 정산 유예 기간도 주방 활동으로 보므로 SettleStage 내부의 Stop()에서 닫는다
+    public bool IsTitleStatsOpen => _titleStatsOpen;
+    private bool _titleStatsOpen = false;
+
     // === 재접속 유예 창 동안의 위치변화 이벤트 재생 캐시 ===
     // 이벤트가 서버를 통과할 때(브로드캐스트 직후, 같은 샤드 작업 안에서) 원본 데이터를 기록한다.
     // 재접속 스냅샷 생성 시 플레이어의 Detached 시각 이후 기록분만 골라 재생 목록으로 싣고,
@@ -147,11 +152,15 @@ public class Room
         _stageResultConfirms.Clear();
         _lastStageResult = null;
 
+        _titleStatsOpen = true;
+
         _stageTimer = _timerManager.Schedule(StagePlayTimeMs, this, static room => room.EndStage());
 
         foreach (var player in Players)
         {
             player.Init();
+
+            player.TitleStat.Reset(); // 스테이지 시작마다 칭호 스탯을 초기화한다
         }
 
         _dishManager.Start();
@@ -176,6 +185,7 @@ public class Room
         _awaitingResultConfirm = false;
         _stageResultConfirms.Clear();
         _lastStageResult = null;
+        _titleStatsOpen = false;
     }
 
     public void Tick(long deltaTime)
@@ -647,7 +657,9 @@ public class Room
 
     /// <summary>
     /// 참가 시점 코스튬 동기화: 저장된 기존 플레이어들의 코스튬을 새 참가자에게 보내고,
-    /// 새 참가자의 저장된 코스튬(이전 룸/재접속 전 값)을 기존 플레이어들에게 알린다
+    /// 새 참가자의 저장된 코스튬(이전 룸/재접속 전 값)을 기존 플레이어들에게 알린다.
+    /// 저장된 코스튬이 없는(거울에서 확정한 적 없는) 플레이어는 전송을 생략한다 —
+    /// 모든 슬롯이 0인 기본값을 보내면 받는 클라가 '옷을 모두 벗은 상태'로 적용해버린다
     /// <para/> 사용시 PushJob안에 넣어줘야 함
     /// </summary>
     public void SyncCostumes(Player player)
@@ -656,32 +668,52 @@ public class Room
         {
             if (ReferenceEquals(roomPlayer, player)) continue;
 
-            CostumeChangePacket joinerPacket = new()
+            if (player.Costume is CostumeData joinerCostume)
+            {
+                CostumeChangePacket joinerPacket = new()
+                {
+                    PlayerId = player.PlayerId,
+                    Costume = joinerCostume
+                };
+
+                roomPlayer.Send(PacketSerializer.Serialize(joinerPacket, true));
+            }
+
+            if (roomPlayer.Costume is CostumeData existingCostume)
+            {
+                CostumeChangePacket existingPacket = new()
+                {
+                    PlayerId = roomPlayer.PlayerId,
+                    Costume = existingCostume
+                };
+
+                player.Send(PacketSerializer.Serialize(existingPacket, true));
+            }
+        }
+
+        // 재입장/재접속한 본인에게도 저장된 코스튬을 되돌려 보낸다:
+        // 클라는 참가 시 플레이어를 기본 외형으로 다시 만들므로, 확정한 코스튬을 본인 화면에도
+        // 복원하지 않으면 상대 화면과의 외형 불일치가 남는다
+        if (player.Costume is CostumeData selfCostume)
+        {
+            CostumeChangePacket selfPacket = new()
             {
                 PlayerId = player.PlayerId,
-                Costume = player.Costume
+                Costume = selfCostume
             };
 
-            roomPlayer.Send(PacketSerializer.Serialize(joinerPacket, true));
-
-            CostumeChangePacket existingPacket = new()
-            {
-                PlayerId = roomPlayer.PlayerId,
-                Costume = roomPlayer.Costume
-            };
-
-            player.Send(PacketSerializer.Serialize(existingPacket, true));
+            player.Send(PacketSerializer.Serialize(selfPacket, true));
         }
     }
 
-    public bool InsertEntity(long targetId, long subjectId)
+    public bool InsertEntity(long targetId, long subjectId, Player? byPlayer)
     {
         if (!_entities.TryGetValue(targetId, out var target) || target.IsDestroyed) return false;
         if (!_entities.TryGetValue(subjectId, out var subject) || subject.IsDestroyed) return false;
 
         if (target is not ContainerTool containerTool) return false;
 
-        return containerTool.Insert(subject);
+        return containerTool.Insert(subject, byPlayer);
     }
 
     public bool EnterToolPlayer(long toolId, Player player)
@@ -690,7 +722,23 @@ public class Room
 
         if (entity is Oven || entity is Pot || entity is TrashCan)
         {
-            return (entity as ContainerTool).AddPlayer(player);
+            if (!(entity as ContainerTool).AddPlayer(player)) return false;
+
+            // 진입 성공 시 도구 종류별로 칭호 스탯을 카운트한다
+            if (entity is Pot)
+            {
+                AddTitleStat(player, TitleStatType.PotFallCount, 1);
+            }
+            else if (entity is Oven)
+            {
+                AddTitleStat(player, TitleStatType.OvenStuckCount, 1);
+            }
+            else
+            {
+                AddTitleStat(player, TitleStatType.TrashFallCount, 1);
+            }
+
+            return true;
         }
 
         return false;
@@ -706,6 +754,15 @@ public class Room
         }
 
         return false;
+    }
+
+    // 칭호 스탯 누적 (스탯 윈도우가 닫혔거나 룸에 없는 플레이어면 무시한다)
+    public void AddTitleStat(Player player, TitleStatType type, float amount)
+    {
+        if (!_titleStatsOpen) return;
+        if (!_players.Contains(player)) return;
+
+        player.TitleStat.Add(type, amount);
     }
 
     public bool ForceEjectTool(long toolId)
@@ -797,12 +854,15 @@ public class Room
         BroadCast(PacketSerializer.Serialize(packet, true));
     }
 
-    public bool ServeDish(long dishId)
+    public bool ServeDish(long dishId, Player player)
     {
         if (!Entities.TryGetValue(dishId, out var entity) || entity.IsDestroyed) return false;
         if (entity is not Dish dish || dish.Ingredient == null) return false;
 
         _dishManager.SubmitDish(dish.Ingredient.IngredientId);
+
+        // 제출 시도를 음식 제출 스탯으로 카운트한다 (주문 매칭 여부와 무관)
+        AddTitleStat(player, TitleStatType.SubmitCount, 1);
 
         dish.Destroy();
         dish.Parent = null;
@@ -819,9 +879,15 @@ public class Room
     }
 
     // 제출구 등 여러 접시를 한 번에 처리하는 도구용 제출 위임
-    public void SubmitDish(int ingredientId)
+    public void SubmitDish(int ingredientId, Player? player)
     {
         _dishManager.SubmitDish(ingredientId);
+
+        if (player != null)
+        {
+            // 제출 시도를 음식 제출 스탯으로 카운트한다 (주문 매칭 여부와 무관, ServeDish 경로와 별도로 여기서만 카운트한다)
+            AddTitleStat(player, TitleStatType.SubmitCount, 1);
+        }
     }
 
     private void RegisterEntity(long id, Entity entity)
@@ -910,7 +976,7 @@ public class Room
 
         BroadCast(PacketSerializer.Serialize(packet, true));
 
-        _settleTimer = _timerManager.Schedule(GetMaxPingMs(), this, static room => room.SettleStage());
+        _settleTimer = _timerManager.Schedule(GetMaxPingMs() + 100, this, static room => room.SettleStage());
     }
 
     /// <summary>
@@ -939,6 +1005,9 @@ public class Room
         // 유예 기간 동안 시작된 조리 타이머 등 잔여 타이머를 정리한다
         Stop();
 
+        // Stop()으로 스탯 윈도우가 닫혀 누적값이 확정된 뒤 칭호를 선정한다 (플레이어가 없으면 빈 목록)
+        List<PlayerTitleResult> playerTitles = TitleEvaluator.Select(Players, new Random());
+
         _money += pendingMoney;
         _pendingMoney = 0;
 
@@ -946,7 +1015,8 @@ public class Room
         {
             PendingMoney = pendingMoney,
             Money = _money,
-            IsSuccess = isSuccess
+            IsSuccess = isSuccess,
+            PlayerTitles = playerTitles
         };
 
         // 확인 대기 중 재접속하면 브로드캐스트를 받지 못하므로 스냅샷으로 재전달하기 위해 결과를 보관한다
@@ -954,7 +1024,8 @@ public class Room
         {
             PendingMoney = packet.PendingMoney,
             Money = packet.Money,
-            IsSuccess = packet.IsSuccess
+            IsSuccess = packet.IsSuccess,
+            PlayerTitles = playerTitles
         };
 
         BroadCast(PacketSerializer.Serialize(packet, true));

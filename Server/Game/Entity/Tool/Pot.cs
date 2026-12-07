@@ -11,6 +11,7 @@ public class Pot() : ContainerTool(new MultiSlotStorage()), IFixedTool
 
     private bool _isCooking;
     private Dish? _cookingDish;
+    private Player? _cookPlayer; // 조리 시작을 트리거한 dish 제출 주체 (조리 결과 스탯 귀속용)
     private TimerHandle _cookTimer;
     private TimerHandle _autoEjectTimer;
 
@@ -32,17 +33,23 @@ public class Pot() : ContainerTool(new MultiSlotStorage()), IFixedTool
         return false;
     }
 
-    public override bool Insert(Entity entity)
+    public override bool Insert(Entity entity, Player? byPlayer = null)
     {
         if (entity == null || entity.IsDestroyed) return false;
         if (entity is Player) return false;
-        if (!base.Insert(entity)) return false;
+        if (!base.Insert(entity, byPlayer)) return false;
 
         if (_isCooking) return true;
 
         if (entity is Ingredient) return true;
 
-        if (entity is Dish dish && dish.First == null && TryStartCook(dish)) return true;
+        if (entity is Dish dish && dish.First == null && TryStartCook(dish))
+        {
+            // dish 삽입이 조리 시작 트리거일 때 제출 주체를 기록한다 (byPlayer가 null이어도 기록)
+            _cookPlayer = byPlayer;
+
+            return true;
+        }
 
         PendAutoEject(entity);
 
@@ -91,6 +98,8 @@ public class Pot() : ContainerTool(new MultiSlotStorage()), IFixedTool
 
         CancelCook();
         CancelAutoEject();
+
+        _cookPlayer = null;
     }
 
     private bool TryStartCook(Dish dish)
@@ -164,6 +173,19 @@ public class Pot() : ContainerTool(new MultiSlotStorage()), IFixedTool
             resultId = _trashIngredientId;
         }
 
+        // 조리 주체에게 요리 결과 스탯을 귀속한다 (주체를 알 수 없으면 카운트하지 않는다)
+        if (_cookPlayer != null)
+        {
+            if (resultId == _trashIngredientId)
+            {
+                Room.AddTitleStat(_cookPlayer, TitleStatType.WrongCookCount, 1);
+            }
+            else
+            {
+                Room.AddTitleStat(_cookPlayer, TitleStatType.CorrectCookCount, 1);
+            }
+        }
+
         Ingredient result = Room.GenerateIngredient(resultId, out _);
 
         IngredientSpawnPacket spawnPacket = new()
@@ -176,6 +198,7 @@ public class Pot() : ContainerTool(new MultiSlotStorage()), IFixedTool
 
         _isCooking = false;
         _cookingDish = null;
+        _cookPlayer = null;
 
         dish.Insert(result);
 
@@ -311,6 +334,7 @@ public class Pot() : ContainerTool(new MultiSlotStorage()), IFixedTool
 
         _isCooking = false;
         _cookingDish = null;
+        _cookPlayer = null;
     }
 
     private void CancelAutoEject()

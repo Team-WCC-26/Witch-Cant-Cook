@@ -21,7 +21,7 @@ public abstract class ContainerTool(IContainerStorage storage) : Tool
     //    return TryCombine(combinable, out _);
     //}
 
-    public virtual bool Insert(Entity entity)
+    public virtual bool Insert(Entity entity, Player? byPlayer = null)
     {
         if (entity is IFixedTool) return false;
 
