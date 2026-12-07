@@ -79,6 +79,7 @@ public sealed class RoomHudSession : MonoBehaviour
     public void OnRoomJoined()
     {
         ResetRoom();
+        RoleSelectionUI.Open();
         SoundManager.GetOrCreate().PlayBgm(SoundId.GameBgm);
         RoomJoined?.Invoke();
         OnStageChanged();
@@ -86,6 +87,7 @@ public sealed class RoomHudSession : MonoBehaviour
 
     public void OnRoomLeft()
     {
+        if (!RoomTitleReturn.IsRunning) RoleSelectionUI.Close();
         ResetRoom();
         SoundManager.GetOrCreate().PlayBgm(SoundId.MenuBgm);
         RoomLeft?.Invoke();

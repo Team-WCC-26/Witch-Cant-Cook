@@ -57,6 +57,15 @@ public sealed class CostumeMirror : MonoBehaviour
     private MirrorPreviewSurface previewSurface;
     private PlayerBrain player;
 
+    internal static string[] PreviewPartNames => PartNames;
+
+    internal static ushort[] CreateBodyOnlyPreviewSlots(ushort bodySlot)
+    {
+        var previewSlots = new ushort[PartCount];
+        previewSlots[(int)PartSlot.Body] = bodySlot;
+        return previewSlots;
+    }
+
     #region Unity Callbacks
     private void Update()
     {

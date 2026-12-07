@@ -11,6 +11,8 @@ internal sealed class MirrorPreviewRig : MonoBehaviour
 
     private Camera previewCam;
     private SkinnedMeshRenderer[] renderers;
+    private Transform[] atlasCharacters;
+    private SkinnedMeshRenderer[][] atlasRenderers;
     private bool needsFraming;
     private AsyncOperationHandle<GameObject> assetLifetime;
 
@@ -19,6 +21,11 @@ internal sealed class MirrorPreviewRig : MonoBehaviour
     {
         if (!needsFraming) return;
         needsFraming = false;
+        if (atlasCharacters != null)
+        {
+            FrameAtlas();
+            return;
+        }
         Bounds bounds = default;
         bool hasBounds = false;
         foreach (SkinnedMeshRenderer renderer in renderers)
@@ -46,16 +53,39 @@ internal sealed class MirrorPreviewRig : MonoBehaviour
     internal void Initialize(GameObject characterPrefab, int layer)
     {
         assetLifetime = Addressables.LoadAssetAsync<GameObject>("CostumeMirrorUI");
-        GameObject character = Instantiate(characterPrefab, transform);
+        GameObject character = CreateCharacter(characterPrefab, layer, out renderers);
         previewAnimator = character.GetComponent<Animator>();
-        renderers = character.GetComponentsInChildren<SkinnedMeshRenderer>(true);
-        foreach (SkinnedMeshRenderer renderer in renderers)
-            renderer.updateWhenOffscreen = true;
+        InitializeCamera(layer, 592, 940);
+        Reframe();
+    }
+
+    internal void InitializeAtlas(GameObject characterPrefab, int layer, string[] parts, ushort[][] outfits)
+    {
+        atlasCharacters = new Transform[outfits.Length];
+        atlasRenderers = new SkinnedMeshRenderer[outfits.Length][];
+        for (int index = 0; index < outfits.Length; index++)
+        {
+            GameObject character = CreateCharacter(characterPrefab, layer, out atlasRenderers[index]);
+            atlasCharacters[index] = character.transform;
+            PlayerAppearanceCatalog.ApplySlots(character.GetComponent<Animator>(), parts, outfits[index]);
+        }
+        InitializeCamera(layer, 480 * outfits.Length, 640);
+        FrameAtlas();
+        Reframe();
+    }
+
+    private GameObject CreateCharacter(GameObject prefab, int layer, out SkinnedMeshRenderer[] meshes)
+    {
+        GameObject character = Instantiate(prefab, transform);
+        meshes = character.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+        foreach (SkinnedMeshRenderer renderer in meshes) renderer.updateWhenOffscreen = true;
         foreach (Transform part in character.GetComponentsInChildren<Transform>(true))
             part.gameObject.layer = layer;
+        return character;
+    }
 
-        const int width = 592;
-        const int height = 940;
+    private void InitializeCamera(int layer, int width, int height)
+    {
         Texture = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32)
         {
             name = "Costume Mirror Preview"
@@ -84,7 +114,38 @@ internal sealed class MirrorPreviewRig : MonoBehaviour
         light.cullingMask = 1 << layer;
         light.range = 10f;
         light.intensity = 4f;
-        Reframe();
+    }
+
+    private void FrameAtlas()
+    {
+        float panelAspect = previewCam.aspect / atlasCharacters.Length;
+        float halfHeight = 0.5f;
+        float halfDepth = 0f;
+        var bounds = new Bounds[atlasCharacters.Length];
+        for (int index = 0; index < atlasRenderers.Length; index++)
+        {
+            bounds[index] = new Bounds(atlasCharacters[index].position, Vector3.zero);
+            bool hasBounds = false;
+            foreach (SkinnedMeshRenderer renderer in atlasRenderers[index])
+            {
+                if (!renderer.enabled || !renderer.gameObject.activeInHierarchy || renderer.sharedMesh == null) continue;
+                if (hasBounds) bounds[index].Encapsulate(renderer.bounds);
+                else bounds[index] = renderer.bounds;
+                hasBounds = true;
+            }
+            halfHeight = Mathf.Max(halfHeight, Mathf.Max(bounds[index].extents.y, bounds[index].extents.x / panelAspect) * 1.23f);
+            halfDepth = Mathf.Max(halfDepth, bounds[index].extents.z);
+        }
+
+        float panelWidth = 2f * halfHeight * panelAspect;
+        for (int index = 0; index < atlasCharacters.Length; index++)
+        {
+            float offset = ((atlasCharacters.Length - 1) * 0.5f - index) * panelWidth;
+            atlasCharacters[index].position += transform.position + Vector3.right * offset - bounds[index].center;
+        }
+        previewCam.transform.position = transform.position + Vector3.forward * (halfDepth + 3f);
+        previewCam.orthographicSize = halfHeight;
+        previewCam.farClipPlane = 2f * halfDepth + 6f;
     }
 
     internal void ApplySlots(string[] names, ushort[] slots)
