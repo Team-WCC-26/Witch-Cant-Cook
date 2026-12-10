@@ -17,11 +17,17 @@ namespace Server
         // true = 재접속 시퀀스 전체(Hello 전송/티켓 저장/끊김 감지 복구/재접속 시도/S_Heartbeat 에코) 활성.
         // false = 완전 레거시 동작(Hello 미전송, 워치독·keepalive 없음, 끊겨도 아무 복구 없음 - 기존 클라와 100% 동일).
         // 실행 중 변경 시 다음 판정 시점부터 적용된다.
-        public bool UseReconnectSequence = false;
+        public bool UseReconnectSequence = true;
 
         public WorldStateRouter Router { get; } = new();
         public bool IsEnterRoom = false;
         public bool IsConnected => _stream != null && _client != null && _client.Connected;
+
+        // 재접속 완료 후 SessionReconnector가 감시 대상(새 수신 인스턴스)을 갱신할 때 사용한다
+        public PacketReceiver CurrentReceiver => _packetReceiver;
+
+        // 연결 끊김 테스트 도구(DisconnectTestTools)가 현재 TCP 클라이언트를 닫을 때 사용한다
+        public TcpClient ActiveClient => _client;
 
         private string _localHost = "127.0.0.1";
 

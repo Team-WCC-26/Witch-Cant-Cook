@@ -60,13 +60,13 @@ public class SessionRegistry
     // === 기능 스위치 (기본 비활성화) ===
     // 하트비트 연결 감지 스위치: 스윕의 세션 무응답 타임아웃 검사와 S_Heartbeat 프로브 전송을 담당한다.
     // false이면 무응답 연결을 종료하지 않는다(기존 동작). 재활성화 방법: 이 값을 true로 변경한다.
-    public static bool EnableHeartbeat = false;
+    public static bool EnableHeartbeat = true;
 
     // 토큰 기반 재접속 스위치: C_SessionHello의 토큰 발급/세션 레코드 등록을 담당한다.
     // false이면 Hello를 무시해 토큰이 발급되지 않고 레코드가 생성되지 않으며,
     // 모든 세션이 기존 legacy 경로(연결 끊김 시 즉시 룸 제거)로 동작한다.
     // 재활성화 방법: 이 값을 true로 변경한다 (이후 연결되는 세션부터 토큰이 발급된다).
-    public static bool EnableReconnect = false;
+    public static bool EnableReconnect = true;
 
     // 스냅샷 청크 크기 (클라 수신 버퍼 64KiB 제한 대비)
     public const int SnapshotChunkSize = 48 * 1024;

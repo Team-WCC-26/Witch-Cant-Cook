@@ -12,7 +12,8 @@ namespace Server
     /// 끊김을 수신 루프 종료(FIN/예외)와 수신 정지 워치독 두 소스로 감지해 동일한 OnConnectionLost 경로(NotifyConnectionLost)로 회복 흐름에 진입한다.
     /// 연결 계층 keepalive(C_Ping)로 세션 유지 중 수신 트래픽을 보장해 워치독을 모든 상태에서 유효하게 만든다.
     /// 티켓이 있으면 기한 내 재접속 루프를, 없으면 곧바로 신규 접속 플로우로 전환한다.
-    /// 스냅샷 파싱/적용/C_SnapshotApplied(ACK)는 다음 작업 범위다(현재는 청크 폐기 + 수락 후 재시도 반복).
+    /// 재접속 수락 후에는 ReconnectSnapshotApplier가 스냅샷 청크 조립/적용/C_SnapshotApplied(ACK)를 담당하고,
+    /// 적용이 완료되면 기존 Live 상태로 복귀한다.
     /// </summary>
     // 재접속 시퀀스 전체는 ServerManager.UseReconnectSequence 토글로 개폐된다 (false = 완전 레거시 동작)
     public class SessionReconnector
@@ -27,11 +28,12 @@ namespace Server
         private const int ReconnectDeadlineMs = 90000;  // 첫 끊김 시점 기준 재접속 기한. 서버 유예 WCC_GRACE_PERIOD_MS(120s)보다 짧게 둬 기한 만료 시점에도 토큰 여유를 확보한다
         private const int AttemptWaitPollMs = 50;       // 재접속 결과 응답 폴링 간격 (핸들러가 JobWorker 큐에서 반영하므로)
         private const int EchoedHeartbeatHistoryCap = 32; // S_Heartbeat 에코 이력 상한 - 프로브 주기(5s) 기준 160초치. 초과 시 전체 이력을 비운다(아래 HandleHeartbeat 주석 근거)
+        private const int SnapshotApplyWaitMs = 20000;  // 수락 후 청크 조립/적용 대기 한도. 서버 ACK 타임아웃(30s)보다 짧게 둬 소켓이 닫히기 전에 회복 루프로 복귀한다
 
         /// <summary>재접속 시도 1건의 결과</summary>
         private enum ReconnectAttemptOutcome
         {
-            Accepted,  // 재접속 수락 - 스냅샷 적용 파트 미구현(다음 작업)이라 소켓을 닫고 간격마다 재시도 (중간 단계 동작)
+            Accepted,  // 재접속 수락 - 스냅샷 조립/적용 대기로 전환한다
             Rejected,  // 거절 - InvalidToken/Expired/SessionActive 등: 재접속을 포기하고 신규 접속 플로우로 진행
             Timeout,   // 응답 없음/접속 실패 - 소켓은 시도 진입부에서 정리됐다. 간격 후 재시도
         }
@@ -62,10 +64,20 @@ namespace Server
         // C_ReconnectRequest의 RequestId 증분 카운터
         private int _reconnectRequestId = 0;
 
+        // 재접속 스냅샷 조립/적용/ACK - 수락 결과의 SnapshotId와 청크를 받아 기존 S_ 패킷을 합성 재주입한다
+        private readonly ReconnectSnapshotApplier _snapshotApplier = new();
+
+        // 마지막 재접속 시도의 수락 결과 - Accepted 분기에서 SnapshotId를 Applier에 위임한다
+        private ReconnectResultPacket _acceptedReconnectResult = null;
+
         // 이미 에코를 보낸 S_Heartbeat TimestampMs 이력 - 서버는 받은 C_Heartbeat을 같은 값으로 S_Heartbeat에 에코하므로
         // 값의 단독 비교만으로 프로브/에코를 구분할 수 없고, 프로브 2개가 in-flight인 경우 단일 이전값 가드로는
         // 에코 재에코 무한 루프가 생긴다. 세션당 이력 집합으로 판정한다 (핸들러 실행은 JobWorker 큐에서 직렬화된다)
         private readonly HashSet<long> _echoedHeartbeatTimestamps = new();
+
+        // 연결 끊김 테스트 도구(DisconnectTestTools)가 현재 인스턴스에 접근하기 위한 참조.
+        // ServerManager.Initialize에서 하나만 생성되며 Initialize 시점에 갱신된다
+        public static SessionReconnector Current { get; private set; }
 
         public bool HasTicket => _reconnectToken != null;
 
@@ -75,12 +87,22 @@ namespace Server
 
         public long TokenExpiresAtMs => _tokenExpiresAtMs;
 
+        // 회복 플로우 진행 여부 (원자적 멱등 가드의 읽기 전용 노출)
+        public bool IsRecovering => Volatile.Read(ref _recoveringFlag) != 0;
+
+        // 테스트용 keepalive 일시정지 플래그 - true면 RunKeepAliveLoopAsync가 C_Ping 전송만 건너뛴다.
+        // 루프와 딜레이는 유지되며, 워치독은 수신 기반이라 이 플래그와 무관하다
+        public volatile bool KeepAlivePaused = false;
+
         /// <summary>
         /// 시스템 패킷 핸들러 등록 + 끊김 감시 워치독/연결 계층 keepalive 시작. ServerManager.Initialize 경로에서 1회 호출된다.
         /// 디스패처가 세션 교체와 무관하게 유지되고 RegisterHandler가 ID 단위 덮어쓰기이므로 재접속해도 중복 등록이 생기지 않는다
         /// </summary>
         public void Initialize()
         {
+            // 테스트 도구가 현재 인스턴스 상태를 조회할 수 있게 등록한다 (토글 OFF여도 유지)
+            Current = this;
+
             // 재접속 시퀀스 토글(ServerManager.UseReconnectSequence)이 OFF면 완전 레거시 동작 - 시스템 핸들러 등록과 워치독/keepalive 루프 기동을 생략한다
             if (!ServerManager.Instance.UseReconnectSequence) return;
 
@@ -138,6 +160,16 @@ namespace Server
             ServerManager.Instance.PushJob(() => _ = RunRecoveryFlowAsync());
         }
 
+        /// <summary>
+        /// 테스트 도구용 - 소켓을 실제로 끊지 않고 회복 플로우 진입을 강제한다.
+        /// NotifyConnectionLost의 UseReconnectSequence/세대/멱등 가드를 그대로 통과하므로
+        /// 진행 중에 반복 호출해도 1회만 수용된다
+        /// </summary>
+        public void DebugTriggerConnectionLost()
+        {
+            NotifyConnectionLost(ServerManager.Instance.CurrentReceiver);
+        }
+
         // === 회복 흐름 (재접속 루프 / 신규 접속) ===
 
         /// <summary>
@@ -159,11 +191,43 @@ namespace Server
 
                         if (outcome == ReconnectAttemptOutcome.Accepted)
                         {
-                            Debug.Log("[Session] 재접속 수락됨 - 스냅샷 적용 파트 미구현");
+                            // 수락 결과의 SnapshotId를 Applier에 위임한다. 청크는 이미 도착했을 수 있으며,
+                            // 조립이 완료되는 즉시 적용 작업이 JobWorker 큐에 들어간다
+                            _snapshotApplier.OnReconnectAccepted(_acceptedReconnectResult);
 
-                            // 스냅샷 파싱/적용/C_SnapshotApplied가 아직 없으므로(다음 작업) 수락을 받아도 현재 소켓을 닫고
-                            // 간격 후 기한 내 재시도한다. 서버는 ACK가 오지 않으면 WCC_SNAPSHOT_ACK_TIMEOUT_MS(30s) 후 소켓을 닫고
-                            // Detached로 복귀하며 토큰을 연장하므로, 이 수락-닫기-재시도 반복이 중간 단계 동작으로 계속된다
+                            long waitStartMs = TimeUtil.NowMs();
+
+                            while (!_snapshotApplier.IsFinished &&
+                                   TimeUtil.NowMs() - waitStartMs < SnapshotApplyWaitMs)
+                            {
+                                await UniTask.Delay(AttemptWaitPollMs, DelayType.UnscaledDeltaTime);
+                            }
+
+                            if (_snapshotApplier.Applied)
+                            {
+                                // ACK는 합성 핸들러 뒤에 큐잉되어 전송됐다. 이제 Live 상태로 복귀한다.
+                                // BeginSession이 감시 대상(새 수신 인스턴스)을 갱신하고 회복 플래그를 리셋하므로
+                                // 워치독/keepalive와 이후 끊김 감지가 새 세대 기준으로 다시 동작한다
+                                PacketReceiver receiver = ServerManager.Instance.CurrentReceiver;
+
+                                if (receiver == null)
+                                {
+                                    Debug.LogWarning("[Session] 재접속 수신 인스턴스 없음 - 소켓을 닫고 재시도");
+                                    ServerManager.Instance.TeardownConnection();
+                                    await UniTask.Delay(AttemptIntervalMs, DelayType.UnscaledDeltaTime);
+                                    continue;
+                                }
+
+                                BeginSession(receiver);
+
+                                Debug.Log("[Session] 재접속 스냅샷 적용 완료 - Live 복귀");
+                                return;
+                            }
+
+                            // 조립 타임아웃/역직렬화 실패/지연 작업 오류 - ACK를 보내지 않았으므로
+                            // 서버 ACK 타임아웃 경로와 동일하게 소켓을 닫고 재시도 루프로 복귀한다
+                            Debug.LogWarning("[Session] 재접속 스냅샷 조립/적용 실패 - 소켓을 닫고 재시도");
+
                             ServerManager.Instance.TeardownConnection();
                             await UniTask.Delay(AttemptIntervalMs, DelayType.UnscaledDeltaTime);
                             continue;
@@ -237,6 +301,8 @@ namespace Server
         private async UniTask<ReconnectAttemptOutcome> TryReconnectAttemptAsync()
         {
             _pendingReconnectResult = null;
+            _acceptedReconnectResult = null;
+            _snapshotApplier.Reset();
 
             try
             {
@@ -262,7 +328,11 @@ namespace Server
 
                     if (result == null) continue;
 
-                    if (result.Accepted) return ReconnectAttemptOutcome.Accepted;
+                    if (result.Accepted)
+                    {
+                        _acceptedReconnectResult = result;
+                        return ReconnectAttemptOutcome.Accepted;
+                    }
 
                     Debug.LogWarning($"[Session] 재접속 거절 - 사유 {result.FailureReason}");
                     return ReconnectAttemptOutcome.Rejected;
@@ -330,6 +400,10 @@ namespace Server
 
                 if (receiver == null) continue; // 살아 있는 세션이 없는 구간 (Initialize 직후/신규 접속 완료 전)
 
+                // 테스트용 keepalive 일시정지 - 루프와 딜레이는 유지하고 이번 주기의 C_Ping만 건너뛴다.
+                // false로 되돌리면 다음 주기부터 즉시 재개된다
+                if (KeepAlivePaused) continue;
+
                 PingPongPacket pingPacket = new()
                 {
                     TimeMs = TimeUtil.NowMs(),
@@ -390,6 +464,10 @@ namespace Server
         {
             HeartbeatPacket packet = PacketSerializer.Deserialize<HeartbeatPacket>(data);
 
+            // 테스트용 완전 무전송 - keepalive 일시정지 중에는 서버 프로브 에코도 보내지 않는다.
+            // 서버는 마지막 수신 시각으로 무응답을 판정하므로 에코가 나가면 45초 타임아웃 테스트가 성립하지 않는다
+            if (KeepAlivePaused) return;
+
             // 이미 에코한 타임스탬프 - 내가 보낸 에코가 되돌아온 것 중 하나 (무한 에코 루프 방지)
             if (_echoedHeartbeatTimestamps.Contains(packet.TimestampMs)) return;
 
@@ -410,12 +488,13 @@ namespace Server
         }
 
         /// <summary>
-        /// S_ReconnectSnapshot - 스냅샷 적용 파트 미구현(다음 작업)이므로 청크를 폐기한다.
+        /// S_ReconnectSnapshot - 청크를 ReconnectSnapshotApplier에 넘겨 조립한다.
         /// 청크마다 로그가 몰릴 수 있어 여기서는 로그를 남기지 않는다
         /// </summary>
         private void HandleReconnectSnapshot(ReadOnlyMemory<byte> data)
         {
-            // 폐기 (의도적으로 아무 동작도 하지 않음)
+            ReconnectSnapshotPacket packet = PacketSerializer.Deserialize<ReconnectSnapshotPacket>(data);
+            _snapshotApplier.AddChunk(packet);
         }
     }
 }
