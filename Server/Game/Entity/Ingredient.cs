@@ -92,27 +92,31 @@ public class Ingredient() : Entity, ICookable, IInteractable
         return false;
     }
 
+    // 틱 스냅샷 재사용 객체
+    private readonly CookCompletePacket _cookCompleteSnapshot = new();
+    private readonly CookProcessPacket _cookProcessSnapshot = new();
+
     public override void WriteSnapShot(WorldStatePacket packet, DirtyMask mask)
     {
         base.WriteSnapShot(packet, mask);
 
         if (mask.HasFlag(DirtyMask.State))
         {
-            packet.CookCompleteIngredients.Add(new()
-            {
-                ToolEntityId = (Parent == null) ? -1 : Parent.EntityId,
-                IngredientEntityId = EntityId,
-                CookType = ProcessState,
-                EjectSeed = (int)TimeUtil.NowMs()
-            });
+            CookCompletePacket complete = _cookCompleteSnapshot;
+            complete.ToolEntityId = (Parent == null) ? -1 : Parent.EntityId;
+            complete.IngredientEntityId = EntityId;
+            complete.CookType = ProcessState;
+            complete.EjectSeed = (int)TimeUtil.NowMs();
+
+            packet.CookCompleteIngredients.Add(complete);
         }
         else if (mask.HasFlag(DirtyMask.Process))
         {
-            packet.CookProcessIngredients.Add(new()
-            {
-                EntityId = EntityId,
-                Process = 1.0f * Hp / Stat.Hp
-            });
+            CookProcessPacket process = _cookProcessSnapshot;
+            process.EntityId = EntityId;
+            process.Process = 1.0f * Hp / Stat.Hp;
+
+            packet.CookProcessIngredients.Add(process);
         }
     }
 

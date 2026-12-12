@@ -108,6 +108,19 @@ public class Player : Entity
     private PacketBatch _batch = new();        // 라이브 증분 배치
     private PacketBatch _pendingBatch = new(); // 재접속 ACK 전 증분 보관 배치
 
+    // 배치 전송 백프레셔: 전송 중에도 라이브 배치에는 계속 쌓이며, 이 상한을 넘으면 세션을 종료한다
+    private const int MaxInflightBatchBytes = 64 * 1024;
+
+    private bool _sendInFlight;   // 배치 전송 진행 중 (_batchLock 보호)
+    private bool _sendAborted;    // 전송 실패/오버플로로 배치 전송 중단 (_batchLock 보호)
+    private int _sendGeneration;  // ResetBatches마다 증가하는 배치 세대
+    private Room? _sendRoom;      // 진행 중인 배치 전송을 시작한 룸
+
+    // 틱 스냅샷 재사용 객체 (직렬화가 같은 틱 안에서 끝나므로 다음 틱에 다시 채워도 안전)
+    private readonly PlayerMovementPacket _movementSnapshot = new();
+    private readonly PingResultPacket _pingSnapshot = new();
+    private readonly PlayerHpPacket _hpSnapshot = new();
+
     // 배치 보관 동기화: 상태 인지 전송(네트워크 스레드)과 샤드 작업(AddBatch/Flush)의 경합을 막는다
     private readonly object _batchLock = new();
 
@@ -151,6 +164,9 @@ public class Player : Entity
     {
         lock (_batchLock)
         {
+            // 전송 실패/오버플로 이후에는 ResetBatches 전까지 어떤 패킷도 보내지 않는다
+            if (_sendAborted) return ValueTask.CompletedTask;
+
             switch (ConnectionState)
             {
                 case PlayerConnectionState.Live:
@@ -172,9 +188,36 @@ public class Player : Entity
     }
 
     // 제어 전송: 하트비트/세션 협상/스냅샷 청크 등 연결 상태와 무관하게 즉시 전송해야 하는 패킷용
+    // 전송 결과를 내부에서 관찰하므로 호출부는 반환값을 기다리지 않아도 된다
     public ValueTask SendControl(ReadOnlyMemory<byte> packet)
     {
-        return LatencySimulator.SendAsync(Session, packet);
+        IAppSession session = Session;
+
+        try
+        {
+            SendObserver.Observe(LatencySimulator.SendAsync(session, packet), session);
+        }
+        catch (Exception ex)
+        {
+            SendObserver.ReportFailure(ex, session);
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    // 전송 결과를 관찰하는 일반 전송 (호출부가 반환값을 무시하는 경로용)
+    public void SendObserved(ReadOnlyMemory<byte> packet)
+    {
+        IAppSession session = Session;
+
+        try
+        {
+            SendObserver.Observe(Send(packet), session);
+        }
+        catch (Exception ex)
+        {
+            SendObserver.ReportFailure(ex, session);
+        }
     }
 
     // 세대 펜싱 게임플레이 작업 푸시 (Player.Room 대상): 패킷을 보낸 수신 세션과 세대를 캡처해
@@ -271,6 +314,9 @@ public class Player : Entity
             // Detached: 전송 대상이 아니므로 증분을 폐기한다
             if (ConnectionState == PlayerConnectionState.Detached) return;
 
+            // 전송 실패/오버플로 이후: ResetBatches 전까지 증분을 쌓지 않는다
+            if (_sendAborted) return;
+
             // Syncing/AwaitingAck: ACK 전 증분은 pending 배치에 보관했다가 ACK 후 일괄 전송한다
             if (ConnectionState is PlayerConnectionState.Syncing or PlayerConnectionState.AwaitingAck)
             {
@@ -287,17 +333,48 @@ public class Player : Entity
         // 라이브 상태에서만 라이브 배치를 전송한다 (Syncing 중 누적분은 ACK 후 FlushPending으로 전송)
         if (ConnectionState != PlayerConnectionState.Live) return;
 
-        ReadOnlyMemory<byte> sendBuffer;
+        ReadOnlyMemory<byte> sendBuffer = ReadOnlyMemory<byte>.Empty;
+        int generation = 0;
+        bool overflow = false;
+        int overflowBytes = 0;
 
         lock (_batchLock)
         {
-            sendBuffer = _batch.Build();
-            _batch = new();
+            if (_sendAborted) return;
+
+            if (_sendInFlight)
+            {
+                // 진행 중인 전송이 끝날 때까지는 새 배치를 만들지 않는다.
+                // 라이브 배치가 상한을 넘으면 세션을 종료해 메모리 증가를 멈춘다.
+                if (_batch.WrittenCount > MaxInflightBatchBytes)
+                {
+                    overflow = true;
+                    overflowBytes = _batch.WrittenCount;
+                    _sendAborted = true;
+                    _batch.Clear();
+                    _pendingBatch.Clear();
+                }
+            }
+            else if (_batch.WrittenCount > 0)
+            {
+                sendBuffer = _batch.Build();
+                _batch = new();
+                _sendInFlight = true;
+                _sendRoom = Room;
+                generation = _sendGeneration;
+            }
+        }
+
+        if (overflow)
+        {
+            Console.WriteLine($"[Player] inflight batch overflow: player={PlayerId}, bytes={overflowBytes}");
+            _ = SendObserver.CloseSessionAsync(Session);
+            return;
         }
 
         if (sendBuffer.IsEmpty) return;
 
-        Send(sendBuffer);
+        SendBatch(sendBuffer, generation);
     }
 
     // 재접속 ACK 이후 pending 배치의 누적 증분을 전송한다 (샤드 작업 안에서 호출)
@@ -306,26 +383,41 @@ public class Player : Entity
         // Live 전환 직후의 잔량 전송이므로 Live가 아니면 폐기한다 (종료 경합 방어)
         if (ConnectionState != PlayerConnectionState.Live) return;
 
-        ReadOnlyMemory<byte> sendBuffer;
+        ReadOnlyMemory<byte> sendBuffer = ReadOnlyMemory<byte>.Empty;
+        int generation = 0;
 
         lock (_batchLock)
         {
+            if (_sendAborted) return;
+
+            // 진행 중인 배치 전송이 있으면 pending은 그대로 두고, 완료 시 재큐잉으로 전송한다
+            if (_sendInFlight) return;
+            if (_pendingBatch.WrittenCount == 0) return;
+
             sendBuffer = _pendingBatch.Build();
             _pendingBatch = new();
+            _sendInFlight = true;
+            _sendRoom = Room;
+            generation = _sendGeneration;
         }
 
         if (sendBuffer.IsEmpty) return;
 
-        Send(sendBuffer);
+        SendBatch(sendBuffer, generation);
     }
 
-    // 재접속 바인딩/퇴장 시 배치를 초기화한다 (미전송 증분 잔량을 제거, 샤드 작업 안에서 호출)
+    // 재접속 바인딩/퇴장 시 배치를 초기화한다 (미전송 증분 잔량 제거, 샤드 작업 안에서 호출)
+    // 진행 중이던 전송은 세대 불일치로 완료 처리가 무시되며, 상태를 초기화해 새 세대 전송을 허용한다
     public void ResetBatches()
     {
         lock (_batchLock)
         {
             _batch.Clear();
             _pendingBatch.Clear();
+            _sendGeneration++;
+            _sendInFlight = false;
+            _sendAborted = false;
+            _sendRoom = null;
         }
     }
 
@@ -337,13 +429,13 @@ public class Player : Entity
         {
             var state = State;
 
-            packet.Players.Add(new()
-            {
-                PlayerId = PlayerId,
-                Position = Position,
-                Rotation = Rotation,
-                CombinedState = state
-            });
+            PlayerMovementPacket movement = _movementSnapshot;
+            movement.PlayerId = PlayerId;
+            movement.Position = Position;
+            movement.Rotation = Rotation;
+            movement.CombinedState = state;
+
+            packet.Players.Add(movement);
 
             if (state.Interaction != PlayerInteraction.None)
             {
@@ -360,20 +452,142 @@ public class Player : Entity
 
         if (mask.HasFlag(DirtyMask.Ping))
         {
-            packet.Pings.Add(new()
-            {
-                PlayerId = PlayerId,
-                Ping = Ping
-            });
+            PingResultPacket ping = _pingSnapshot;
+            ping.PlayerId = PlayerId;
+            ping.Ping = Ping;
+
+            packet.Pings.Add(ping);
         }
 
         if (mask.HasFlag(DirtyMask.Hp))
         {
-            packet.PlayerHps.Add(new()
+            PlayerHpPacket hp = _hpSnapshot;
+            hp.PlayerId = PlayerId;
+            hp.Hp = Hp;
+
+            packet.PlayerHps.Add(hp);
+        }
+    }
+
+    // 배치 버퍼 전송: 결과를 동기/비동기 어느 쪽으로 받든 정확히 한 번 완료/실패 처리로 보낸다
+    private void SendBatch(ReadOnlyMemory<byte> sendBuffer, int generation)
+    {
+        IAppSession session = Session;
+        ValueTask sendTask;
+
+        try
+        {
+            sendTask = Send(sendBuffer);
+        }
+        catch (Exception ex)
+        {
+            SendObserver.ReportFailure(ex, session);
+            OnBatchSendFailed(generation);
+            return;
+        }
+
+        if (sendTask.IsCompletedSuccessfully)
+        {
+            sendTask.GetAwaiter().GetResult();
+            OnBatchSendCompleted(generation);
+            return;
+        }
+
+        _ = ObserveBatchSendAsync(sendTask, session, generation);
+    }
+
+    // 비동기 배치 전송 관찰: 예외를 삼키지 않고 로그/종료로 처리하며 재시도 루프는 두지 않는다
+    private async Task ObserveBatchSendAsync(ValueTask sendTask, IAppSession session, int generation)
+    {
+        bool success;
+
+        try
+        {
+            await sendTask.ConfigureAwait(false);
+            success = true;
+        }
+        catch (Exception ex)
+        {
+            SendObserver.ReportFailure(ex, session);
+            success = false;
+        }
+
+        try
+        {
+            if (success)
             {
-                PlayerId = PlayerId,
-                Hp = Hp
+                OnBatchSendCompleted(generation);
+            }
+            else
+            {
+                OnBatchSendFailed(generation);
+            }
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Guarded($"[Player] send completion error: player={PlayerId},", ex);
+        }
+    }
+
+    // 배치 전송 완료: 전송 중 쌓인 배치가 있으면 샤드 작업으로 재큐잉한다 (완료 스레드에서 직접 처리하지 않는다)
+    private void OnBatchSendCompleted(int generation)
+    {
+        Room? room;
+        bool flushNeeded;
+
+        lock (_batchLock)
+        {
+            if (generation != _sendGeneration) return;
+
+            _sendInFlight = false;
+
+            Room? currentRoom = Room;
+            bool roomChanged = !ReferenceEquals(_sendRoom, currentRoom);
+
+            _sendRoom = null;
+            flushNeeded = !roomChanged && !_sendAborted
+                && ConnectionState == PlayerConnectionState.Live
+                && (_batch.WrittenCount > 0 || _pendingBatch.WrittenCount > 0);
+            room = currentRoom;
+        }
+
+        if (!flushNeeded || room == null) return;
+
+        try
+        {
+            room.PushJob(() =>
+            {
+                // 실행 시점에 룸이 바뀌었으면(퇴장/재접속) 재큐잉 작업은 폐기한다
+                if (!ReferenceEquals(Room, room)) return;
+
+                FlushQueuedBatches();
             });
         }
+        catch (Exception ex)
+        {
+            ServerLog.Guarded($"[Player] flush requeue failed: player={PlayerId},", ex);
+        }
+    }
+
+    // 배치 전송 실패: 대기 배치를 비우고 ResetBatches 전까지 전송을 동결한다 (재시도 루프 없음)
+    private void OnBatchSendFailed(int generation)
+    {
+        lock (_batchLock)
+        {
+            if (generation != _sendGeneration) return;
+
+            _sendInFlight = false;
+            _sendAborted = true;
+            _sendRoom = null;
+            _batch.Clear();
+            _pendingBatch.Clear();
+        }
+    }
+
+    // 전송 완료 후 재큐잉된 샤드 작업: pending을 먼저 보내고, 이어서 라이브 배치를 보낸다
+    private void FlushQueuedBatches()
+    {
+        FlushPending();
+        Flush();
     }
 }

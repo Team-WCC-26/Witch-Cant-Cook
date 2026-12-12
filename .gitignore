@@ -110,3 +110,16 @@ AGENTS.md
 
 #Publish
 publish/
+
+# .NET build outputs
+**/bin/
+**/obj/
+*.lnk
+BenchmarkDotNet.Artifacts/
+wcc-15m.cs
+
+# Server/Protocol/TestClient project files (Unity .gitignore ignores *.csproj)
+!Protocol/Protocol.csproj
+!Server/Server.csproj
+!TestClient/TestClient.csproj
+!Benchmarks/Benchmarks.csproj

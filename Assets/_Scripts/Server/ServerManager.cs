@@ -103,6 +103,7 @@ namespace Server
 
             _receiveCts = new(); // 이 연결에만 귀속되는 수신 전용 토큰
             _client = new TcpClient();
+            _client.NoDelay = true;
             await _client.ConnectAsync(host, 4040);
 
             Debug.Log("Connected to server");

@@ -153,6 +153,9 @@ public sealed partial class BotClient
         {
             TcpClient client = new();
 
+            // 실제 클라와 동일하게 Nagle을 끈다 (서버와 같은 조건)
+            client.NoDelay = true;
+
             using CancellationTokenSource timeout = new(TimeSpan.FromMilliseconds(ConnectTimeoutMs));
 
             await client.ConnectAsync(_options.Host, _options.Port, timeout.Token);

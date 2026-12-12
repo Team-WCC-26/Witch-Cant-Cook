@@ -121,7 +121,7 @@ public class Shard
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine(ex.ToString());
+                    ServerLog.Guarded("[Shard] job error:", ex);
                 }
             }
 
@@ -147,7 +147,7 @@ public class Shard
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine(ex.ToString());
+                        ServerLog.Guarded("[Shard] room tick error:", ex);
                     }
 
                     room.RecordTickCost(TimeUtil.NowUs() - tickStartUs);
