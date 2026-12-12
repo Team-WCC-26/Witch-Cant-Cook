@@ -238,13 +238,6 @@ public sealed class FeatureRevealPresentation : MonoBehaviour
         popup.gameObject.SetActive(false);
     }
 
-    internal void RetryShot(int number)
-    {
-        if (!waitingForShotConfirmation || number != shotNumber) return;
-        shotConfirmedLocally = false;
-        popup.SetWaiting(false);
-    }
-
     public void Cancel()
     {
         if (activePresentation != this) return;

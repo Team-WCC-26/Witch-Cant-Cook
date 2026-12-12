@@ -1273,9 +1273,9 @@ namespace Server
                 IsSuccess = snapshot.StageResult.IsSuccess,
             };
 
-            if (snapshot.StageResult.PlayerTitles != null)
+            if (snapshot.StageResult.Titles != null)
             {
-                resultPacket.PlayerTitles.AddRange(snapshot.StageResult.PlayerTitles);
+                resultPacket.Titles.AddRange(snapshot.StageResult.Titles);
             }
 
             Dispatch(PacketId.S_StageResult, resultPacket);
