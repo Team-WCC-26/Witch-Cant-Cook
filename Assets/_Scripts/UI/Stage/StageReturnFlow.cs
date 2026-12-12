@@ -34,9 +34,14 @@ public sealed class StageReturnFlow : MonoBehaviour
     public bool CanConfirmResult => !IsConfirming && !lobbyMovePending &&
         State.Phase == StageReturnPhase.Settlement;
     private const string ConfirmationPrefix = "WCC_STAGE_CONFIRM_V1:";
+    private const string AcknowledgementPrefix = "WCC_STAGE_ACK_V1:";
+    private const float ShotConfirmationRetrySeconds = 1f;
     private readonly HashSet<string> confirmedPlayers = new();
     private readonly Dictionary<int, HashSet<string>> shotConfirmations = new();
+    private readonly Dictionary<int, HashSet<string>> shotAcks = new();
+    private readonly HashSet<int> locallyConfirmedShots = new();
     private FeatureRevealPresentation selectedPresentation;
+    private Coroutine shotConfirmationResend;
     public bool HasResultConfirmation(string playerId) => !string.IsNullOrEmpty(playerId) && confirmedPlayers.Contains(playerId);
 
     // Future server confirmation notifications can call this with an actual participant ID.
@@ -75,6 +80,7 @@ public sealed class StageReturnFlow : MonoBehaviour
     private void OnDisable()
     {
         StopFeatureReveal();
+        ResetShotDelivery();
         if (room != null)
         {
             room.SettlementRecorded -= OnSettlement;
@@ -93,6 +99,7 @@ public sealed class StageReturnFlow : MonoBehaviour
     private void ResetRoom()
     {
         StopFeatureReveal();
+        ResetShotDelivery();
         FeatureRevealPresentation.CancelActive();
         if (returning != null) StopCoroutine(returning);
         returning = null;
@@ -114,6 +121,7 @@ public sealed class StageReturnFlow : MonoBehaviour
         if (running && !wasRunning)
         {
             StopFeatureReveal();
+            ResetShotDelivery();
             // A genuine server start remains authoritative, including test start paths.
             if (returning != null) StopCoroutine(returning);
             returning = null;
@@ -133,6 +141,7 @@ public sealed class StageReturnFlow : MonoBehaviour
     private void OnSettlement(StageSettlementData data)
     {
         if (!State.RecordSettlement(data)) return;
+        ResetShotDelivery();
         StopFeatureReveal();
         FeatureRevealPresentation.CancelActive();
         confirmedPlayers.Clear();
@@ -176,28 +185,91 @@ public sealed class StageReturnFlow : MonoBehaviour
     {
         ChatMessagePacket packet = PacketSerializer.Deserialize<ChatMessagePacket>(data);
         string message = packet?.Message;
-        if (message == null || !message.StartsWith(ConfirmationPrefix, StringComparison.Ordinal)) return false;
-        instance?.ReceivePeerConfirmation(message.Substring(ConfirmationPrefix.Length));
+        if (message == null) return false;
+        if (message.StartsWith(ConfirmationPrefix, StringComparison.Ordinal))
+        {
+            instance?.ReceivePeerConfirmation(message.Substring(ConfirmationPrefix.Length));
+            return true;
+        }
+        if (message.StartsWith(AcknowledgementPrefix, StringComparison.Ordinal))
+        {
+            instance?.ReceivePeerAcknowledgement(message.Substring(AcknowledgementPrefix.Length));
+            return true;
+        }
+        return false;
+    }
+
+    private static bool TryParseShotMessage(string message, out int stage, out int shot, out string playerId)
+    {
+        stage = 0;
+        shot = 0;
+        playerId = null;
+        if (message == null) return false;
+        string[] fields = message.Split(':');
+        // run은 서버 값이 아니라 RoomHudState가 증가시키는 로컬 시퀀스이므로 수신 측 비교에 쓰지 않는다.
+        if (fields.Length != 4 || !int.TryParse(fields[0], out _) ||
+            !int.TryParse(fields[1], out stage) ||
+            !int.TryParse(fields[2], out shot) || shot <= 0 ||
+            string.IsNullOrEmpty(fields[3])) return false;
+        playerId = fields[3];
         return true;
+    }
+
+    private bool IsShotMessageContextValid(StageSettlementData result, int stage, string playerId)
+    {
+        if (result == null || stage != result.StageNumber) return false;
+        // 프레젠테이션 종료 후 Lobby phase에서도 ACK를 주고받아야 하므로 결산 흐름 조건만 제외한다.
+        if (State.Phase == StageReturnPhase.Playing || State.Phase == StageReturnPhase.AwaitingSettlement) return false;
+        if (string.IsNullOrEmpty(playerId)) return false;
+        return room != null && room.Lobby.Players.Contains(playerId);
     }
 
     private void ReceivePeerConfirmation(string message)
     {
         StageSettlementData result = State.Settlement;
-        if (result == null || selectedPresentation == null || !State.IsInSettlementFlow) return;
-        string[] fields = message.Split(':');
-        if (fields.Length != 4 || !int.TryParse(fields[0], out int run) || run != result.RunNumber ||
-            !int.TryParse(fields[1], out int stage) || stage != result.StageNumber ||
-            !int.TryParse(fields[2], out int shot) || shot <= 0 ||
-            !room.Lobby.Players.Contains(fields[3])) return;
+        if (!TryParseShotMessage(message, out int stage, out int shot, out string playerId)) return;
+        if (!IsShotMessageContextValid(result, stage, playerId)) return;
+        ApplyShotConfirmation(shot, playerId);
+        // 중복 CONFIRM에도 ACK를 회신해 유실된 ACK를 치유한다. 자기 에코에는 회신하지 않는다.
+        if (playerId != room.Lobby.LocalPlayerId)
+            SendShotMessage(AcknowledgementPrefix, result, shot);
+    }
+
+    private void ReceivePeerAcknowledgement(string message)
+    {
+        StageSettlementData result = State.Settlement;
+        if (!TryParseShotMessage(message, out int stage, out int shot, out string playerId)) return;
+        if (!IsShotMessageContextValid(result, stage, playerId)) return;
+        if (playerId == room.Lobby.LocalPlayerId) return;
+        if (!shotAcks.TryGetValue(shot, out HashSet<string> players))
+            shotAcks.Add(shot, players = new HashSet<string>());
+        // ACK는 전달 보장용이며 프레젠테이션 진행에는 관여하지 않는다.
+        players.Add(playerId);
+    }
+
+    private void ApplyShotConfirmation(int shot, string playerId)
+    {
+        if (shot <= 0 || string.IsNullOrEmpty(playerId)) return;
         if (!shotConfirmations.TryGetValue(shot, out HashSet<string> players))
             shotConfirmations.Add(shot, players = new HashSet<string>());
-        players.Add(fields[3]);
+        players.Add(playerId);
         if (State.Phase == StageReturnPhase.FeatureReveal) AdvanceConfirmedShots();
     }
 
     private bool AllPlayersConfirmed(HashSet<string> players) =>
         room.Lobby.Players.Count > 0 && room.Lobby.Players.All(players.Contains);
+
+    private bool AllPeersAcknowledged(int shot)
+    {
+        shotAcks.TryGetValue(shot, out HashSet<string> players);
+        foreach (string playerId in room.Lobby.Players)
+        {
+            if (playerId == room.Lobby.LocalPlayerId) continue;
+            // ACK가 하나도 없거나 한 명이라도 빠지면 아직 전달이 보장되지 않은 상태다.
+            if (players == null || !players.Contains(playerId)) return false;
+        }
+        return true;
+    }
 
     private void AdvanceConfirmedShots()
     {
@@ -207,26 +279,66 @@ public sealed class StageReturnFlow : MonoBehaviour
                 selectedPresentation.AdvanceShot(confirmation.Key);
     }
 
-    private async void SendPeerConfirmation(StageSettlementData result, int shot)
+    private void SendPeerConfirmation(StageSettlementData result, int shot)
     {
+        if (State.Settlement != result || room == null ||
+            string.IsNullOrEmpty(room.Lobby.LocalPlayerId)) return;
+        // 자기 채팅 에코를 기다리지 않고 로컬 확인을 즉시 반영한다.
+        ApplyShotConfirmation(shot, room.Lobby.LocalPlayerId);
+        locallyConfirmedShots.Add(shot);
+        SendShotMessage(ConfirmationPrefix, result, shot);
+        if (shotConfirmationResend == null)
+            shotConfirmationResend = StartCoroutine(ResendUnacknowledgedShots(result));
+    }
+
+    private void SendShotMessage(string prefix, StageSettlementData result, int shot)
+    {
+        ServerManager server = ServerManager.Instance;
+        if (server == null || !server.IsConnected || room == null ||
+            string.IsNullOrEmpty(room.Lobby.LocalPlayerId)) return;
         try
         {
-            ServerManager server = ServerManager.Instance;
-            if (server == null || !server.IsConnected) throw new InvalidOperationException("Server disconnected.");
             // Lobby return has already been confirmed by the server; this message advances presentation only.
-            await server.SendData(PacketSerializer.Serialize(new ChatMessagePacket
+            _ = server.SendData(PacketSerializer.Serialize(new ChatMessagePacket
             {
-                Message = $"{ConfirmationPrefix}{result.RunNumber}:{result.StageNumber}:{shot}:{room.Lobby.LocalPlayerId}"
+                Message = $"{prefix}{result.RunNumber}:{result.StageNumber}:{shot}:{room.Lobby.LocalPlayerId}"
             }));
         }
         catch (Exception error)
         {
-            if (State.Settlement == result && !lobbyMovePending)
-            {
-                if (selectedPresentation != null) selectedPresentation.RetryShot(shot);
-            }
             Debug.LogException(error, this);
         }
+    }
+
+    private IEnumerator ResendUnacknowledgedShots(StageSettlementData result)
+    {
+        while (true)
+        {
+            yield return new WaitForSecondsRealtime(ShotConfirmationRetrySeconds);
+            if (State.Settlement != result || room == null ||
+                State.Phase == StageReturnPhase.Playing || State.Phase == StageReturnPhase.AwaitingSettlement) break;
+            bool pending = false;
+            foreach (int shot in new List<int>(locallyConfirmedShots))
+            {
+                if (AllPeersAcknowledged(shot))
+                {
+                    locallyConfirmedShots.Remove(shot);
+                    continue;
+                }
+                pending = true;
+                SendShotMessage(ConfirmationPrefix, result, shot);
+            }
+            if (!pending) break;
+        }
+        shotConfirmationResend = null;
+    }
+
+    private void ResetShotDelivery()
+    {
+        if (shotConfirmationResend != null) StopCoroutine(shotConfirmationResend);
+        shotConfirmationResend = null;
+        shotAcks.Clear();
+        locallyConfirmedShots.Clear();
     }
 
     private IEnumerator PlayFeatureReveal(FeatureRevealPresentation presentation, StageSettlementData result)
