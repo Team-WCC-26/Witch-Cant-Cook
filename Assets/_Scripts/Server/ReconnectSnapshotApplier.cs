@@ -1282,19 +1282,12 @@ namespace Server
         }
 
         /// <summary>
-        /// 정산 스냅샷의 Stage는 서버 SettleStage가 성공 시 SetStage(_stage+1)을 먼저 수행한 값일 수 있다.
-        /// StageResultSnapshot에는 완료 스테이지 번호가 없으므로 성공일 때만 -1 보정한다
-        /// (실패는 서버가 스테이지를 올리지 않는다).
+        /// 정산 스냅샷의 Stage는 서버가 정산 시점에 올리지 않고, 전원 확인 후 ReturnToLobby에서 한 번만 올린다.
+        /// 따라서 스냅샷의 Stage를 그대로 사용한다.
         /// </summary>
         private static int ResolveStageNumber(SnapshotData snapshot)
         {
-            int stageNumber = snapshot.Stage;
-            if (snapshot.StageResult != null && snapshot.StageResult.IsSuccess && stageNumber > 1)
-            {
-                stageNumber--;
-            }
-
-            return stageNumber;
+            return snapshot.Stage;
         }
 
         /// <summary>

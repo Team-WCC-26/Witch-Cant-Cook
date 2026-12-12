@@ -29,6 +29,9 @@ public class SystemHandler : PacketHandlerBase
         session.Player.Ping = packet.Ping;
     }
 
+#if DEBUG
+    // 지연 시뮬레이션은 테스트 전용이다. Release 빌드에서는 핸들러를 등록하지 않아
+    // 클라이언트가 임의로 최대 60초 지연을 설정할 수 없게 한다.
     [PacketHandler(PacketId.C_SetLatency)]
     public static void SetLatency(Session session, PacketPackageInfo package)
     {
@@ -40,6 +43,7 @@ public class SystemHandler : PacketHandlerBase
             return;
         }
     }
+#endif
 
     [PacketHandler(PacketId.C_SessionHello)]
     public static void SessionHello(Session session, PacketPackageInfo package)

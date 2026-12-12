@@ -17,6 +17,14 @@ public class Room
 
     private readonly HashSet<Entity> _dirtyEntities = new();
 
+    // 틱마다 룸 단위 월드 상태 프레임을 만드는 재사용 버퍼
+    // Room은 한 샤드에 귀속되므로 이 버퍼는 단일 스레드에서만 쓰인다
+    private readonly PacketFrameWriter _tickWriter = new();
+
+    // 틱마다 새 객체/리스트를 만들지 않고 재사용하는 월드 상태 패킷
+    // (직렬화가 같은 Tick 호출 안에서 끝나므로 다음 틱에 리스트를 비우고 다시 채워도 안전하다)
+    private readonly WorldStatePacket _worldState = new();
+
     public int PlayerCnt => _playerCnt;
     private int _playerCnt = 0;
     private int _tick = 0;
@@ -192,10 +200,17 @@ public class Room
     {
         _timerManager.Tick(deltaTime);
 
-        WorldStatePacket packet = new()
-        {
-            Tick = _tick
-        };
+        // 틱마다 새 패킷/리스트를 만들지 않고 재사용한다 (직렬화는 같은 틱 안에서 끝난다)
+        WorldStatePacket packet = _worldState;
+        packet.Tick = _tick;
+        packet.Pings.Clear();
+        packet.PickupEntities.Clear();
+        packet.ParentChangedEntities.Clear();
+        packet.DestroyedEntities.Clear();
+        packet.Players.Clear();
+        packet.PlayerHps.Clear();
+        packet.CookCompleteIngredients.Clear();
+        packet.CookProcessIngredients.Clear();
 
         foreach (var player in _players)
         {
@@ -211,7 +226,10 @@ public class Room
 
         _dirtyEntities.Clear();
 
-        BroadCast(PacketSerializer.Serialize(packet, true));
+        // 룸 단위 프레임을 재사용 버퍼에 직접 직렬화한다 (패킷당 중간 버퍼/배열 할당 제거)
+        PacketSerializer.Serialize(_tickWriter, packet, true);
+
+        BroadCast(_tickWriter.WrittenMemory);
 
         FlushSend();
 
@@ -613,11 +631,21 @@ public class Room
     {
         foreach (var player in _players)
         {
-            player.Send(packet);
+            // 즉시 전송 경로도 전송 결과를 관찰해 실패가 unobserved로 남지 않게 한다
+            player.SendObserved(packet);
         }
     }
 
     public void BroadCast(byte[] packet)
+    {
+        foreach (var player in _players)
+        {
+            player.AddBatch(packet);
+        }
+    }
+
+    // 직렬화 버퍼를 재사용하는 경로용. AddBatch가 즉시 복사하므로 버퍼는 다음 프레임에 다시 써도 된다.
+    public void BroadCast(ReadOnlyMemory<byte> packet)
     {
         foreach (var player in _players)
         {
@@ -1032,10 +1060,7 @@ public class Room
 
         _awaitingResultConfirm = true;
 
-        if (packet.IsSuccess)
-        {
-            SetStage(_stage + 1);
-        }
+        // 스테이지 증가는 전원 확인 후 ReturnToLobby에서 한 번만 수행한다 (이중 증가 방지)
     }
 
     // 전원이 확인했는지 재평가한다 (확인 추가 또는 퇴장으로 인원 변화 시 호출)

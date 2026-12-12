@@ -2,8 +2,23 @@
 
 public class ShardManager
 {
-    private readonly int _shardCnt = 8;
+    // 기본 샤드 수. VPS 코어 수에 맞춰 WCC_SHARD_COUNT 환경변수로 덮어쓸 수 있다.
+    // (2코어 VPS에서 8샤드는 컨텍스트 스위칭만 늘어나므로 4 이하를 권장)
+    private const int DefaultShardCnt = 8;
+
+    private readonly int _shardCnt = ReadShardCount();
+
     private Shard[] _shards;
+
+    private static int ReadShardCount()
+    {
+        if (int.TryParse(Environment.GetEnvironmentVariable("WCC_SHARD_COUNT"), out int configured) && configured > 0 && configured <= 64)
+        {
+            return configured;
+        }
+
+        return DefaultShardCnt;
+    }
     
 
     // 리밸런서가 샤드 목록을 순회하기 위한 읽기 전용 뷰
@@ -13,16 +28,36 @@ public class ShardManager
     {
         _shards = new Shard[_shardCnt];
 
+        Console.WriteLine($"[ShardManager] shards={_shardCnt}, processors={Environment.ProcessorCount}");
+
         for (int i = 0; i < _shardCnt; i++)
         {
             Shard shard = new();
-            _ = Task.Run(shard.StartProcess);
+
+            // 샤드 루프는 종료되지 않는 블로킹 루프다.
+            // Task.Run으로 실행하면 스레드풀 스레드를 영구 점유해 수용/수신 경로가 기아 상태가 될 수 있으므로
+            // 전용 스레드로 분리한다 (콜드 스타트 대량 접속에서 accept 지연 방지)
+            Thread thread = new(shard.StartProcess)
+            {
+                IsBackground = true,
+                Name = $"shard-{i}",
+            };
+
+            thread.Start();
+
             _shards[i] = shard;
         }
 
         // 리밸런서 시작 (Enabled는 주기마다 다시 검사하므로 실행 중 변경 가능)
         ShardRebalancer rebalancer = new(this);
-        _ = Task.Run(rebalancer.RunLoop);
+
+        Thread rebalancerThread = new(rebalancer.RunLoop)
+        {
+            IsBackground = true,
+            Name = "shard-rebalancer",
+        };
+
+        rebalancerThread.Start();
     }
 
     public void RegisterRoom(Room room)

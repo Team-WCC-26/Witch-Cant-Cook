@@ -491,7 +491,7 @@ public class SessionRegistry
             }
         }
 
-        _ = CloseQuietlyAsync(session);
+        _ = SendObserver.CloseSessionAsync(session);
     }
 
     // === 룸 소멸 시 해당 룸에 묶인 Detached 레코드의 토큰을 무효화한다 (RoomManager 위임) ===
@@ -725,7 +725,20 @@ public class SessionRegistry
     }
 
     // 1초 주기 스윕: 하트비트 타임아웃 / 유예 만료 정리 / 스냅샷 ACK 타임아웃 / 하트비트 프로브 전송
+    // 타이머 콜백에서 예외가 새어 나가 프로세스를 종료시키지 않도록 감싼다
     private void Sweep(object? state)
+    {
+        try
+        {
+            SweepCore();
+        }
+        catch (Exception ex)
+        {
+            ServerLog.Guarded("[SessionRegistry] sweep error:", ex);
+        }
+    }
+
+    private void SweepCore()
     {
         long now = Environment.TickCount64;
 
@@ -745,6 +758,8 @@ public class SessionRegistry
                 if (now - session.LastReceivedAtMs > EffectiveHeartbeatTimeoutMs(session))
                 {
                     // 비정상 연결 감지: 세션 종료만 요청한다 (상태 전이는 종료 이벤트에서 수행)
+                    Console.WriteLine($"[SessionRegistry] heartbeat timeout: session={session.SessionID}, idle={now - session.LastReceivedAtMs}ms");
+
                     (sessionsToClose ??= new()).Add(session);
                 }
             }
@@ -832,6 +847,8 @@ public class SessionRegistry
 
                         if (stale != null)
                         {
+                            Console.WriteLine($"[SessionRegistry] snapshot ack timeout: session={stale.SessionID}");
+
                             (sessionsToClose ??= new()).Add(stale);
                         }
 
@@ -846,7 +863,7 @@ public class SessionRegistry
         {
             foreach (var session in sessionsToClose)
             {
-                _ = CloseQuietlyAsync(session);
+                _ = SendObserver.CloseSessionAsync(session);
             }
         }
 
@@ -868,7 +885,15 @@ public class SessionRegistry
                 };
 
                 // S_Heartbeat은 제어 패킷이므로 연결 상태와 무관하게 즉시 전송한다
-                LatencySimulator.SendAsync(session, PacketSerializer.Serialize(probe, true));
+                // 프로브 전송 실패도 관찰해 unobserved 예외/자원 누수를 막는다
+                try
+                {
+                    SendObserver.Observe(LatencySimulator.SendAsync(session, PacketSerializer.Serialize(probe, true)), session);
+                }
+                catch (Exception ex)
+                {
+                    SendObserver.ReportFailure(ex, session);
+                }
             }
         }
     }
@@ -916,22 +941,6 @@ public class SessionRegistry
 
         // S_ReconnectResult는 제어 패킷이므로 연결 상태와 무관하게 즉시 전송한다
         session.Player.SendControl(PacketSerializer.Serialize(packet, true));
-    }
-
-    // 세션 종료 요청 (이미 닫힌 세션 등의 실패는 무시)
-    private static async ValueTask CloseQuietlyAsync(IAppSession session)
-    {
-        try
-        {
-            if (session.State != SessionState.Closed)
-            {
-                await session.CloseAsync(CloseReason.LocalClosing);
-            }
-        }
-        catch (Exception)
-        {
-            // 종료 요청 실패는 무시
-        }
     }
 
     // 토큰 해시 (SHA-256 hex). 원문은 저장/로그하지 않는다.
