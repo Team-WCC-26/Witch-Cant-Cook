@@ -4,27 +4,30 @@ namespace Server;
 
 /// <summary>
 /// 스테이지 정산 시점의 칭호 선정기
-/// <para/> 각 플레이어는 요리→행동→재료 순서로 3회 노출되며, 두 플레이어는 독립 계산한다
+/// <para/> 스테이지당 3칸(요리→행동→재료)을 각각 1건씩 노출하며, 각 칭호는 플레이어 1명에게만 배정된다
+/// <para/> 같은 칭호는 스테이지 전체에서 1회만 노출되고, 같은 플레이어가 여러 칭호를 받는 것은 허용된다
 /// <para/> 반드시 PushJob(샤드 작업) 안에서 호출해 일관 시점에 계산해야 한다
 /// </summary>
 public static class TitleEvaluator
 {
-    // 노출 순서 (1st=요리, 2nd=행동, 3rd=재료)
-    private static readonly TitleCategory[] _exposureOrder =
+    // 노출 슬롯 순서 (1st=요리, 2nd=행동, 3rd=재료)
+    private static readonly TitleCategory[] _slotOrder =
     {
         TitleCategory.Cooking, TitleCategory.Action, TitleCategory.Ingredient
     };
 
-    // 분류 조건을 통과한 후보 (계산 중간값 보관용)
+    // (플레이어, 칭호) 후보 (계산 중간값 보관용)
     private sealed class Candidate
     {
+        public Player Owner = null!;
         public TitleDefinition Title = null!;
         public float StatValue;
         public float ValueScore;
         public float FinalScore;
 
-        public Candidate(TitleDefinition title, float statValue, float valueScore, float finalScore)
+        public Candidate(Player owner, TitleDefinition title, float statValue, float valueScore, float finalScore)
         {
+            Owner = owner;
             Title = title;
             StatValue = statValue;
             ValueScore = valueScore;
@@ -32,54 +35,35 @@ public static class TitleEvaluator
         }
     }
 
-    // 플레이어별 칭호 결과를 계산한다 (플레이어가 없으면 빈 목록)
-    public static List<PlayerTitleResult> Select(IReadOnlyList<Player> players, Random random)
+    // 스테이지 칭호 노출 결과를 계산한다 (플레이어가 없으면 빈 목록)
+    public static List<StageTitleResult> Select(IReadOnlyList<Player> players, Random random)
     {
-        List<PlayerTitleResult> results = new(players.Count);
+        List<StageTitleResult> results = new(_slotOrder.Length);
 
-        foreach (var player in players)
+        // (플레이어, 칭호) 후보를 한 번만 평가해 둔다
+        List<Candidate> candidates = BuildCandidates(players);
+
+        HashSet<int> selectedTitleIds = new(); // 같은 칭호는 스테이지 전체에서 1회만 노출
+
+        foreach (var category in _slotOrder)
         {
-            results.Add(SelectForPlayer(player, FindOpponent(players, player), random));
-        }
+            // 해당 분류의 미선정 후보 중 최고점을 찾는다
+            Candidate? best = FindBest(candidates, selectedTitleIds, category, random);
 
-        return results;
-    }
-
-    // 한 플레이어의 칭호를 선정한다
-    private static PlayerTitleResult SelectForPlayer(Player player, Player? opponent, Random random)
-    {
-        List<Candidate> candidates = new(TitleDatabase.Titles.Count);
-
-        foreach (var title in TitleDatabase.Titles)
-        {
-            Candidate? candidate = EvaluateCandidate(title, player.TitleStat.Get(title.StatType), opponent);
-
-            if (candidate != null) candidates.Add(candidate);
-        }
-
-        HashSet<int> selectedIds = new();
-        HashSet<TitleCategory> selectedCategories = new(); // 분류별 슬롯은 각 분류 최대 1회
-        List<StageTitleInfo> titles = new(_exposureOrder.Length);
-
-        foreach (var category in _exposureOrder)
-        {
-            // 해당 분류의 미선택 후보 중 최고점을 찾는다
-            Candidate? best = FindBest(candidates, selectedIds, selectedCategories, category, random);
-
-            // 해당 분류에 후보가 없으면 아직 선택되지 않은 다른 분류의 후보 중 최고점 (노출 순서는 유지)
+            // 해당 분류에 후보가 없으면 모든 분류의 미선정 후보 중 최고점으로 대체한다 (노출 순서는 유지)
             if (best == null)
             {
-                best = FindBest(candidates, selectedIds, selectedCategories, null, random);
+                best = FindBest(candidates, selectedTitleIds, null, random);
             }
 
-            // 남은 미선택 분류의 후보도 없으면 슬롯을 비워둔다
+            // 남은 후보도 없으면 나머지 슬롯은 비워둔다
             if (best == null) break;
 
-            selectedIds.Add(best.Title.Id);
-            selectedCategories.Add(best.Title.Category);
+            selectedTitleIds.Add(best.Title.Id);
 
-            titles.Add(new StageTitleInfo()
+            results.Add(new StageTitleResult()
             {
+                PlayerId = best.Owner.PlayerId,
                 TitleId = best.Title.Id,
                 Name = best.Title.Name,
                 Category = best.Title.Category,
@@ -87,16 +71,33 @@ public static class TitleEvaluator
             });
         }
 
-        return new PlayerTitleResult()
-        {
-            PlayerId = player.PlayerId,
-            Titles = titles
-        };
+        return results;
     }
 
-    // 칭호 조건 평가 후보를 만든다 (조건을 만족하지 않으면 null)
-    private static Candidate? EvaluateCandidate(TitleDefinition title, float statValue, Player? opponent)
+    // 각 플레이어별로 조건을 만족하는 (플레이어, 칭호) 후보를 수집한다
+    private static List<Candidate> BuildCandidates(IReadOnlyList<Player> players)
     {
+        List<Candidate> candidates = new(players.Count * TitleDatabase.Titles.Count);
+
+        foreach (var player in players)
+        {
+            Player? opponent = FindOpponent(players, player);
+
+            foreach (var title in TitleDatabase.Titles)
+            {
+                Candidate? candidate = EvaluateCandidate(player, title, opponent);
+
+                if (candidate != null) candidates.Add(candidate);
+            }
+        }
+
+        return candidates;
+    }
+
+    // 한 플레이어의 칭호 조건 평가 후보를 만든다 (조건을 만족하지 않으면 null)
+    private static Candidate? EvaluateCandidate(Player player, TitleDefinition title, Player? opponent)
+    {
+        float statValue = player.TitleStat.Get(title.StatType);
         float? opponentValue = (opponent != null) ? opponent.TitleStat.Get(title.StatType) : null;
 
         switch (title.ConditionType)
@@ -129,21 +130,17 @@ public static class TitleEvaluator
 
         finalScore += title.Weight * TitleDatabase.Config.PriorityBonus;
 
-        return new Candidate(title, statValue, valueScore, finalScore);
+        return new Candidate(player, title, statValue, valueScore, finalScore);
     }
 
-    // 미선택 후보 중 최고점 후보를 찾는다 (category가 null이면 아직 선택되지 않은 모든 분류를 대상으로 한다)
-    private static Candidate? FindBest(List<Candidate> candidates, HashSet<int> selectedIds,
-        HashSet<TitleCategory> selectedCategories, TitleCategory? category, Random random)
+    // 미선정 후보 중 최고점 후보를 찾는다 (category가 null이면 모든 분류를 대상으로 한다)
+    private static Candidate? FindBest(List<Candidate> candidates, HashSet<int> selectedTitleIds, TitleCategory? category, Random random)
     {
         Candidate? best = null;
 
         foreach (var candidate in candidates)
         {
-            if (selectedIds.Contains(candidate.Title.Id)) continue;
-
-            // 이미 슬롯을 채운 분류의 후보는 폴백 대상에서 제외한다
-            if (selectedCategories.Contains(candidate.Title.Category)) continue;
+            if (selectedTitleIds.Contains(candidate.Title.Id)) continue;
 
             if (category != null && candidate.Title.Category != category) continue;
 

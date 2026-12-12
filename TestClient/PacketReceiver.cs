@@ -1,6 +1,5 @@
-﻿using MemoryPack;
-using Protocol;
 using System.Net.Sockets;
+using Protocol;
 
 namespace TestClient;
 
@@ -14,8 +13,10 @@ public class PacketReceiver
     private int _readPos = 0;
     private int _writePos = 0;
 
-    public Action<string> OnRoomCreated;
+    // 파싱된 서버 패킷 콜백 (수신 루프 스레드에서 동기 호출된다, body는 콜백 실행 중에만 유효)
+    public Action<PacketId, ReadOnlySpan<byte>>? OnPacket;
 
+    // 서버가 연결을 닫으면 정상 복귀, 패킷 크기 오류 등은 예외로 종료한다
     public async Task StartAsync(NetworkStream stream)
     {
         while (true)
@@ -43,71 +44,18 @@ public class PacketReceiver
             int length = BitConverter.ToInt32(_buffer, _readPos);
             ushort id = BitConverter.ToUInt16(_buffer, _readPos + 4);
 
-            if (length > MAX_PACKET_SIZE)
+            if (length < 0 || length > MAX_PACKET_SIZE)
             {
                 throw new Exception($"Invalid Packet Size: {length}");
             }
 
-            if (dataSize < length + 6) return;
+            if (dataSize < length + HEADER_SIZE) return;
 
             var body = new ReadOnlySpan<byte>(_buffer, _readPos + HEADER_SIZE, length);
 
-            HandlePacket(id, body);
+            OnPacket?.Invoke((PacketId)id, body);
 
-            _readPos += length + 6;
-        }
-    }
-
-    private void HandlePacket(ushort id, ReadOnlySpan<byte> body)
-    {
-        switch ((PacketId)id)
-        {
-            case PacketId.S_GetRoom:
-                var getRoomPacket = MemoryPackSerializer.Deserialize<GetRoomPacket>(body);
-
-                Console.WriteLine("Current Rooms : " + string.Join(", ", getRoomPacket.RoomDatas.Select(x => x.Id)));
-                break;
-
-            case PacketId.S_JoinRoom:
-                var joinRoomPacket = MemoryPackSerializer.Deserialize<JoinRoomPacket>(body);
-
-                if (joinRoomPacket.RoomId == "F")
-                {
-                    Console.WriteLine($"Room Is Full");
-                    break;
-                }
-                
-                if (joinRoomPacket.RoomId == "N")
-                {
-                    Console.WriteLine($"Room Is Null");
-                    break;
-                }
-
-                Program.IsJoinedRoom = true;
-                OnRoomCreated?.Invoke(joinRoomPacket.RoomId);
-                Console.WriteLine($"You Joined Number {joinRoomPacket.RoomId} Room.");
-                break;
-
-            case PacketId.S_PlayerEnter:
-                var playerEnterPacket = MemoryPackSerializer.Deserialize<PlayerEnterPacket>(body);
-                Console.WriteLine($"{playerEnterPacket.NewPlayerID} Joined Room");
-                break;
-
-            case PacketId.S_PlayerLeave:
-                var playerLeavePacket = MemoryPackSerializer.Deserialize<PlayerLeavePacket>(body);
-                Console.WriteLine($"{playerLeavePacket.PlayerID} Leave Room");
-                break;
-
-            case PacketId.S_ChatMessage:
-                var chatPacket = MemoryPackSerializer.Deserialize<ChatMessagePacket>(body);
-                Console.WriteLine($"{chatPacket.Sender} : {chatPacket.Message}");
-                //LoadTester.GetChat(chatPacket);
-                break;
-
-            case PacketId.S_Notification:
-                var notificationPacket = MemoryPackSerializer.Deserialize<RoomNotificationPacket>(body);
-                Console.WriteLine(notificationPacket.Message);
-                break;
+            _readPos += length + HEADER_SIZE;
         }
     }
 

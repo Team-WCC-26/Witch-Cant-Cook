@@ -1006,7 +1006,7 @@ public class Room
         Stop();
 
         // Stop()으로 스탯 윈도우가 닫혀 누적값이 확정된 뒤 칭호를 선정한다 (플레이어가 없으면 빈 목록)
-        List<PlayerTitleResult> playerTitles = TitleEvaluator.Select(Players, new Random());
+        List<StageTitleResult> titles = TitleEvaluator.Select(Players, new Random());
 
         _money += pendingMoney;
         _pendingMoney = 0;
@@ -1016,7 +1016,7 @@ public class Room
             PendingMoney = pendingMoney,
             Money = _money,
             IsSuccess = isSuccess,
-            PlayerTitles = playerTitles
+            Titles = titles
         };
 
         // 확인 대기 중 재접속하면 브로드캐스트를 받지 못하므로 스냅샷으로 재전달하기 위해 결과를 보관한다
@@ -1025,7 +1025,7 @@ public class Room
             PendingMoney = packet.PendingMoney,
             Money = packet.Money,
             IsSuccess = packet.IsSuccess,
-            PlayerTitles = playerTitles
+            Titles = titles
         };
 
         BroadCast(PacketSerializer.Serialize(packet, true));

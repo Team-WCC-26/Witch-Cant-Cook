@@ -7,7 +7,34 @@ class Program
 {
     public static bool IsJoinedRoom = false;
 
-    static async Task Main(string[] args)
+    // 인자 없음/옵션 → 부하 테스터, "db" → 기존 시트 덤프
+    static async Task<int> Main(string[] args)
+    {
+        if (args.Length > 0 && args[0] == "db")
+        {
+            await DumpSheetData();
+            return 0;
+        }
+
+        if (LoadTestOptions.IsUsageRequest(args))
+        {
+            LoadTestOptions.PrintUsage();
+            return 0;
+        }
+
+        LoadTestOptions options = LoadTestOptions.Parse(args);
+
+        if (options.Error != null)
+        {
+            Console.WriteLine(options.Error);
+            LoadTestOptions.PrintUsage();
+            return 1;
+        }
+
+        return await LoadTester.RunAsync(options);
+    }
+
+    static async Task DumpSheetData()
     {
         string url = "https://script.google.com/macros/s/AKfycbzTL3tVHIradyC9ZqIlz5agPNYQIhtxsQUYsWCxlvweYUPtpdaZEPfMzL8budqDN-t4/exec";
         string ingredient = "?exportSheet=Ingredient";
