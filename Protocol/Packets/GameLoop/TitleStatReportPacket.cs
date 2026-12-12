@@ -48,23 +48,15 @@ public partial class TitleStatReportPacket
 }
 
 /// <summary>
-/// 정산 시 노출된 칭호 정보 (StageResultPacket.PlayerTitles 항목)
+/// 스테이지 칭호 노출 1건 (칭호 + 획득 플레이어)
+/// <para/> StageResultPacket.Titles / StageResultSnapshot.Titles에 노출 순서대로 담긴다 (칭호당 플레이어 1명 배정)
 /// </summary>
 [MemoryPackable]
-public partial class StageTitleInfo
+public partial class StageTitleResult
 {
+    public string PlayerId { get; set; }   // 칭호를 획득한 플레이어
     public int TitleId { get; set; }
     public string Name { get; set; }
     public TitleCategory Category { get; set; }
-    public string AnimationPoolName { get; set; } // 애니메이션 풀은 미확정이므로 현재 빈 문자열로 전송된다
-}
-
-/// <summary>
-/// 플레이어별 칭호 결과 (Titles는 노출 순서대로 담긴다)
-/// </summary>
-[MemoryPackable]
-public partial class PlayerTitleResult
-{
-    public string? PlayerId { get; set; }
-    public List<StageTitleInfo> Titles { get; set; } = new();
+    public string AnimationPoolName { get; set; }
 }
