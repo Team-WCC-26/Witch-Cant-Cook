@@ -182,6 +182,8 @@ public class IngredientReaction : MonoBehaviour, IPoolable
             return;
 
         lastImpactTime = Time.time;
+        if (ingredient.id == (int)Define.eIngredient.Tomato && !AreSpecialTraitsDisabled)
+            IngredientTrait.TryReportCollision(catchable, other);
         bool isMushroom = TryGetComponent<IngredientMushroom>(out _);
         if (!isMushroom || !IsActionCompleted(IngredientAction.Cut))
             SoundManager.GetOrCreate().Play(isMushroom ? SoundId.MushroomImpact : SoundId.ObjectImpact, point);

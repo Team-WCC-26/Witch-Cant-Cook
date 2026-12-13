@@ -1500,6 +1500,17 @@ namespace Server
                     continue;
                 }
 
+                if (entity.IngredientId == (int)Define.eIngredient.Nalchi)
+                {
+                    Dispatch(PacketId.S_IngredientActivation, new IngredientActivationPacket
+                    {
+                        EntityId = entity.EntityId,
+                        State = entity.Effect.State,
+                        DurationMs = entity.Effect.RemainingMs,
+                    });
+                    continue;
+                }
+
                 if (entity.IngredientId == (int)Define.eIngredient.Corn && entity.Effect.RemainingMs > 0)
                 {
                     Dispatch(PacketId.S_IngredientCornStart, new IngredientCornExplodeStartPacket

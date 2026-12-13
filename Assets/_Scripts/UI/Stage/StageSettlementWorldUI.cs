@@ -30,6 +30,7 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
     [Tooltip("임시 원형 대신 사용할 실패 도장 이미지입니다.")]
     [SerializeField] private Sprite failureStamp;
     private Canvas interactionCanvas;
+    private StageSettlementCamera settlementCameraController;
     private bool overlayConfigured;
     private bool forcedOverlay;
     private RenderMode modeBeforeOverlay;
@@ -44,11 +45,13 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
     private CanvasScaler overlayScaler;
 
     private const float DefaultWorldBoardScale = 0.002365348f;
+    private const string SettlementBoardAddress = "StageSettlementWorldCanvas";
 
     private RoomHudSession room;
     private StageReturnFlow flow;
     private bool originalRecipeActive;
     private int loggedRun;
+    private StageTitlePresentation titlePresentation;
     private static bool ensuringBoards;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -74,11 +77,15 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
                     (candidate.recipeCanvas == null && candidate.transform.parent == recipe.transform.parent)));
                 if (board == null)
                 {
-                    if (prefab == null) prefab = await LoadPrefab();
-                    if (recipe == null) continue;
-                    // Recheck after loading; another scene instance may have become available.
-                    board = System.Array.Find(FindObjectsByType<StageSettlementWorldUI>(FindObjectsInactive.Include, FindObjectsSortMode.None),
-                        candidate => candidate.recipeCanvas == recipe.gameObject);
+                    if (prefab == null && !TryGetCachedBoard(out prefab))
+                    {
+                        prefab = await LoadPrefab();
+                        if (recipe == null) continue;
+                        // The scene may have provided a board while the Addressable was loading.
+                        board = System.Array.Find(FindObjectsByType<StageSettlementWorldUI>(
+                            FindObjectsInactive.Include, FindObjectsSortMode.None),
+                            candidate => candidate.recipeCanvas == recipe.gameObject);
+                    }
                     if (board == null)
                     {
                         GameObject root = Instantiate(prefab, recipe.transform.parent, false);
@@ -106,7 +113,7 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
                     (candidate.transform.parent == null || candidate.transform.parent.gameObject.activeInHierarchy));
                 if (board == null)
                 {
-                    if (prefab == null) prefab = await LoadPrefab();
+                    if (prefab == null && !TryGetCachedBoard(out prefab)) prefab = await LoadPrefab();
                     if (!StageReturnFlow.IsSettlementActive) return;
                     GameObject root = Instantiate(prefab);
                     board = root.GetComponent<StageSettlementWorldUI>();
@@ -119,11 +126,18 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
         finally { ensuringBoards = false; }
     }
 
+    private static bool TryGetCachedBoard(out GameObject prefab)
+    {
+        ResourceManager resources = ResourceManager.Instance;
+        prefab = null;
+        return resources != null && resources.TryGetAsset(SettlementBoardAddress, out prefab);
+    }
+
     private static async UniTask<GameObject> LoadPrefab()
     {
         ResourceManager resources = ResourceManager.Instance;
         if (resources == null) throw new System.InvalidOperationException("Settlement board requires ResourceManager.");
-        GameObject prefab = await resources.LoadAsync<GameObject>("StageSettlementWorldCanvas");
+        GameObject prefab = await resources.LoadAsync<GameObject>(SettlementBoardAddress);
         if (prefab == null) throw new System.InvalidOperationException("Addressable StageSettlementWorldCanvas is missing.");
         return prefab;
     }
@@ -279,9 +293,11 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
             // Older scene instances can lose their world-scale override when edited as overlays.
             if (transform.localScale == Vector3.one && interactionCanvas.transform.localScale == Vector3.one)
                 transform.localScale = Vector3.one * DefaultWorldBoardScale;
-            StageSettlementCamera cameraController = StageSettlementCamera.EnsureForScroll(
-                interactionCanvas.transform as RectTransform);
-            if (cameraController != null) interactionCanvas.worldCamera = cameraController.RenderingCamera;
+            if (settlementCameraController == null)
+                settlementCameraController = StageSettlementCamera.EnsureForScroll(
+                    interactionCanvas.transform as RectTransform);
+            if (settlementCameraController != null)
+                interactionCanvas.worldCamera = settlementCameraController.RenderingCamera;
         }
         StageSettlementData result = flow.State.Settlement;
         if (recipeCanvas != null && loggedRun != result.RunNumber)
@@ -318,6 +334,12 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
             StageReturnPhase.WaitingForServer => "다른 플레이어 응답 대기 중..",
             _ => "도장을 클릭하여 확인\n두 플레이어 모두 확인하면 로비로 복귀합니다."
         };
+        if (settlementCanvas != null && (titlePresentation != null || result.Titles.Count > 0))
+        {
+            if (titlePresentation == null)
+                titlePresentation = settlementCanvas.AddComponent<StageTitlePresentation>();
+            titlePresentation.Show(result, room.Lobby.Players, outcomeText != null ? outcomeText.font : null);
+        }
         RefreshConfirmationStamp(result);
         if (issueText != null) issueText.text = flow.ConfirmationIssue ?? string.Empty;
     }
@@ -346,10 +368,6 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
                 stamp.layer = settlementCanvas.layer;
                 RectTransform rect = stamp.GetComponent<RectTransform>();
                 rect.SetParent(settlementCanvas.transform, false);
-                rect.anchorMin = rect.anchorMax = new Vector2(1f, 0f);
-                rect.pivot = new Vector2(0.5f, 0.5f);
-                rect.anchoredPosition = new Vector2(-140f, 170f);
-                rect.sizeDelta = new Vector2(210f, 210f);
                 confirmButton = stamp.GetComponent<Button>();
                 confirmStampImage = stamp.GetComponent<SettlementStampImage>();
             }
@@ -393,16 +411,11 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
         confirmButton.onClick.RemoveListener(OnConfirmClicked);
         confirmButton.onClick.AddListener(OnConfirmClicked);
 
-        // Keep the two confirmation indicators below the stamp instead of behind it.
+        ArrangeSettlementContent();
         for (int i = 0; i < confirmationTexts.Length; i++)
         {
             TMP_Text text = confirmationTexts[i];
             if (text == null) continue;
-            RectTransform rect = text.rectTransform;
-            rect.anchorMin = rect.anchorMax = new Vector2(1f, 0f);
-            rect.pivot = new Vector2(0.5f, 0.5f);
-            rect.anchoredPosition = new Vector2(-225f + i * 160f, 40f);
-            rect.sizeDelta = new Vector2(130f, 44f);
             text.enableAutoSizing = true;
             text.fontSizeMin = 12f;
             text.fontSizeMax = 18f;
@@ -415,21 +428,14 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
         }
         if (returnHintText != null)
         {
-            RectTransform rect = returnHintText.rectTransform;
-            rect.anchorMin = rect.anchorMax = new Vector2(0f, 0f);
-            rect.pivot = new Vector2(0f, 0f);
-            rect.anchoredPosition = new Vector2(30f, 45f);
-            rect.sizeDelta = new Vector2(420f, 70f);
-            returnHintText.fontSize = 20f;
+            returnHintText.alignment = TextAlignmentOptions.Center;
+            returnHintText.enableAutoSizing = true;
+            returnHintText.fontSizeMin = 11f;
+            returnHintText.fontSizeMax = 16f;
             returnHintText.raycastTarget = false;
         }
         if (issueText != null)
         {
-            RectTransform rect = issueText.rectTransform;
-            rect.anchorMin = rect.anchorMax = new Vector2(0f, 0f);
-            rect.pivot = new Vector2(0f, 0f);
-            rect.anchoredPosition = new Vector2(30f, 5f);
-            rect.sizeDelta = new Vector2(420f, 32f);
             issueText.fontSizeMax = 18f;
             issueText.fontSizeMin = 12f;
             issueText.raycastTarget = false;
@@ -439,6 +445,43 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
             var events = new GameObject("Settlement EventSystem", typeof(EventSystem), typeof(InputSystemUIInputModule));
             events.GetComponent<InputSystemUIInputModule>().AssignDefaultActions();
         }
+    }
+
+    private void ArrangeSettlementContent()
+    {
+        // Keep the same layout on the world board and on the fallback overlay.
+        Transform board = settlementCanvas.transform;
+        Place(board.Find("Header Line") as RectTransform, 0f, 254f, 790f, 2f);
+        Place(board.Find("Completed Card") as RectTransform, -202f, 191f, 384f, 106f);
+        Place(board.Find("Earnings Card") as RectTransform, 202f, 191f, 384f, 106f);
+        Place(board.Find("Completed Label") as RectTransform, -202f, 217f, 360f, 32f);
+        Place(board.Find("Earnings Label") as RectTransform, 202f, 217f, 360f, 32f);
+        Place(completedCountText?.rectTransform, -202f, 170f, 360f, 56f);
+        Place(earnedMoneyText?.rectTransform, 202f, 170f, 360f, 56f);
+
+        var goalHeading = board.Find("Goal Heading") as RectTransform;
+        if (goalHeading != null && goalHeading.TryGetComponent(out TMP_Text heading))
+            heading.alignment = TextAlignmentOptions.MidlineLeft;
+        Place(goalHeading, -152f, -222f, 486f, 38f);
+        Place(board.Find("Footer Line") as RectTransform, -152f, -248f, 486f, 2f);
+        Place(goalText?.rectTransform, -152f, -276f, 486f, 44f);
+        Place(outcomeText?.rectTransform, -152f, -318f, 486f, 38f);
+        if (goalText != null) goalText.alignment = TextAlignmentOptions.MidlineLeft;
+        if (outcomeText != null) outcomeText.alignment = TextAlignmentOptions.MidlineLeft;
+        Place(issueText?.rectTransform, -152f, -367f, 486f, 40f);
+
+        Place(confirmButton.transform as RectTransform, 277f, -273f, 156f, 156f);
+        for (int i = 0; i < confirmationTexts.Length; i++)
+            Place(confirmationTexts[i]?.rectTransform, 214f + 126f * i, -358f, 118f, 32f);
+        Place(returnHintText?.rectTransform, 277f, -386f, 238f, 32f);
+    }
+
+    private static void Place(RectTransform rect, float x, float y, float width, float height)
+    {
+        if (rect == null) return;
+        rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
+        rect.anchoredPosition = new Vector2(x, y);
+        rect.sizeDelta = new Vector2(width, height);
     }
 
     private void OnConfirmClicked()

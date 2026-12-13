@@ -16,6 +16,7 @@ public class IngredientDamageController : MonoBehaviour
     private IngredientStat stat;
     private bool canDamage = true;
     private Coroutine damageRestoreCoroutine;
+    private string throwerPlayerId;
     private int damage => stat.damage;
     // Cutting removes the mushroom's harmful bounce, including ordinary physics contacts.
     // Check the marker regardless of its enabled state; preparation disables trait components.
@@ -23,6 +24,22 @@ public class IngredientDamageController : MonoBehaviour
         TryGetComponent(out IngredientReaction reaction) && reaction.IsActionCompleted(IngredientAction.Cut);
 
     #region Unity Callbacks
+    private void Awake()
+    {
+        if (catchable == null) catchable = GetComponent<CatchableObj>();
+        catchable.Thrown += ArmThrowDamage;
+        catchable.OnPicked += ClearThrowDamage;
+        catchable.OnDropped += ClearThrowDamage;
+    }
+
+    private void OnDestroy()
+    {
+        if (catchable == null) return;
+        catchable.Thrown -= ArmThrowDamage;
+        catchable.OnPicked -= ClearThrowDamage;
+        catchable.OnDropped -= ClearThrowDamage;
+    }
+
     private void FixedUpdate()
     {
         impactVelocity = catchable.LinearVelocity;
@@ -32,6 +49,9 @@ public class IngredientDamageController : MonoBehaviour
     private void OnCollisionEnter(Collision collision)
     {
         if (catchable.TryGetComponent(out IngredientTraitBounce bounce) && bounce.IsSimulating) return;
+        string attackerId = throwerPlayerId;
+        if (collision.collider.GetComponentInParent<PlayerBrain>()?.PlayerId != attackerId)
+            ClearThrowDamage();
         if (!canDamage || IsCutMushroom) return;
         if (!collision.gameObject.CompareTag(playerTag)) return;
         PlayerBrain brain = collision.gameObject.GetComponentInParent<PlayerBrain>();
@@ -40,7 +60,7 @@ public class IngredientDamageController : MonoBehaviour
         if (stat == null) return;
         if (MaxThrowSpeed == 0) MaxThrowSpeed = brain.ThrowForce;
 
-        brain.Health.TakeDamage(CalculateDamage());
+        brain.Health.TakeDamage(CalculateDamage(), IsOtherPlayer(attackerId, brain));
         if (impactSpeed > MinDamageSpeed)
             brain.ActionController.Movement.ApplyIngredientKnockback(impactVelocity);
     }
@@ -54,6 +74,7 @@ public class IngredientDamageController : MonoBehaviour
         }
 
         canDamage = true;
+        ClearThrowDamage();
     }
     #endregion
 
@@ -65,10 +86,21 @@ public class IngredientDamageController : MonoBehaviour
         if (MaxThrowSpeed == 0) MaxThrowSpeed = brain.ThrowForce;
         impactVelocity = incomingVelocity;
         impactSpeed = incomingVelocity.magnitude;
-        brain.Health.TakeDamage(CalculateDamage());
+        brain.Health.TakeDamage(CalculateDamage(), IsOtherPlayer(throwerPlayerId, brain));
+        ClearThrowDamage();
         if (impactSpeed > MinDamageSpeed)
             brain.ActionController.Movement.ApplyIngredientKnockback(impactVelocity);
     }
+
+    private void ArmThrowDamage(Vector3 velocity)
+    {
+        throwerPlayerId = velocity.sqrMagnitude > 0f ? catchable.LastHolderPlayerId : null;
+    }
+
+    private void ClearThrowDamage() => throwerPlayerId = null;
+
+    private static bool IsOtherPlayer(string attackerId, PlayerBrain victim) =>
+        !string.IsNullOrEmpty(attackerId) && attackerId != victim.PlayerId;
 
     // 지정된 시간 동안 재료의 충돌 피해를 비활성화한다.
     public void DisableDamageFor(float duration)

@@ -95,12 +95,13 @@ public sealed class RoomHudState
         return true;
     }
 
-    public bool ApplyStageSettlement(int earnedMoney, int finalMoney, bool isSuccess, int? goal = null)
+    public bool ApplyStageSettlement(int earnedMoney, int finalMoney, bool isSuccess, int? goal = null,
+        IReadOnlyList<Protocol.StageTitleResult> titles = null)
     {
         // One final result per observed start. Do not add rewards on either client.
         if (activeRunNumber == 0) return false;
         settlements.Add(new StageSettlementData(activeRunNumber, activeStageNumber,
-            activeStartMoney, finalMoney, earnedMoney, isSuccess, CompletedDishCount, goal));
+            activeStartMoney, finalMoney, earnedMoney, isSuccess, CompletedDishCount, goal, titles));
         ApplyMoney(finalMoney);
         PendingMoney = earnedMoney;
         HasPendingMoney = true;

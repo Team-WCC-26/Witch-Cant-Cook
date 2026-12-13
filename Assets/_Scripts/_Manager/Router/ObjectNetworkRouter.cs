@@ -56,6 +56,7 @@ public class ObjectNetworkRouter : MonoBehaviour
         ServerManager.Instance.UnRegisterHandler(PacketId.S_IngredientCorn);
         ServerManager.Instance.UnRegisterHandler(PacketId.S_IngredientCornStart);
         ServerManager.Instance.UnRegisterHandler(PacketId.S_IngredientSquid);
+        ServerManager.Instance.UnRegisterHandler(PacketId.S_IngredientActivation);
         isSubscribed = false;
     }
 
@@ -93,6 +94,7 @@ public class ObjectNetworkRouter : MonoBehaviour
         ServerManager.Instance.RegisterHandler(PacketId.S_IngredientCorn, HandleIngredientCorn);
         ServerManager.Instance.RegisterHandler(PacketId.S_IngredientCornStart, HandleIngredientCornStart);
         ServerManager.Instance.RegisterHandler(PacketId.S_IngredientSquid, HandleIngredientSquid);
+        ServerManager.Instance.RegisterHandler(PacketId.S_IngredientActivation, HandleIngredientActivation);
         isSubscribed = true;
         subscribeRoutine = null;
     }
@@ -141,6 +143,14 @@ public class ObjectNetworkRouter : MonoBehaviour
             corn.HandleServerExplosion(packet);
             TryReplaceCornWithPopcorn(catchable);
         }
+    }
+
+    private void HandleIngredientActivation(ReadOnlyMemory<byte> data)
+    {
+        IngredientActivationPacket packet = PacketSerializer.Deserialize<IngredientActivationPacket>(data);
+        if (catchableDics.TryGetValue(packet.EntityId, out CatchableObj ingredient) && ingredient != null &&
+            ingredient.TryGetComponent(out IngredientNalchi nalchi))
+            nalchi.ApplyServerActivation(packet);
     }
 
     private void HandleIngredientSquid(ReadOnlyMemory<byte> data)

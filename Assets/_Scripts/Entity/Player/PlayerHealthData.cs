@@ -11,7 +11,7 @@ public sealed class PlayerHealthData
     public float NormalizedHealth => MaxHealth <= 0f ? 0f : CurHealth / MaxHealth;
 
     public event Action<PlayerHealthData> HealthChanged;
-    public event Action<int> DamageRequested;
+    public event Action<int, bool> DamageRequested;
     public event Action DeathConfirmed;
 
     private readonly bool isLocalPlayer;
@@ -26,7 +26,7 @@ public sealed class PlayerHealthData
         CurHealth = MaxHealth;
     }
 
-    public void TakeDamage(float amount)
+    public void TakeDamage(float amount, bool fromPlayer = false)
     {
         if (!isLocalPlayer || float.IsNaN(amount) || float.IsInfinity(amount) ||
             amount <= 0f || IsDmgBlocked || IsRagdoll || Time.time < nextDamageTime) return;
@@ -34,13 +34,13 @@ public sealed class PlayerHealthData
         int dmg = Mathf.RoundToInt(Mathf.Min(amount, MaxHealth));
         if (dmg <= 0) return;
         nextDamageTime = Time.time + damageCooldown;
-        DamageRequested?.Invoke(dmg);
+        DamageRequested?.Invoke(dmg, fromPlayer);
     }
 
     public void InstantDeath()
     {
         if (!isLocalPlayer || IsDmgBlocked || IsRagdoll) return;
-        DamageRequested?.Invoke(Mathf.CeilToInt(MaxHealth));
+        DamageRequested?.Invoke(Mathf.CeilToInt(MaxHealth), false);
     }
 
     public void ApplyServerHealth(int health)

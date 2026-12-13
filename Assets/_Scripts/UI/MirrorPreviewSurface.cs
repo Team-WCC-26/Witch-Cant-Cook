@@ -13,6 +13,7 @@ public sealed class MirrorPreviewSurface : MonoBehaviour
     private RawImage surface;
 
     internal Sprite BlockedIcon => blockedIcon;
+    internal GameObject PreviewCharacter => previewCharacter;
 
     #region Unity Callbacks
     private void OnEnable()

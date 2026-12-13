@@ -23,6 +23,7 @@ public class IngredientSquid : IngredientTrait
     private readonly IngredientTraitTimer cooldownTimer = new();
 
     private bool canSpray = true;
+    private float nextCollisionReportTime;
 
     private void Reset()
     {
@@ -38,6 +39,7 @@ public class IngredientSquid : IngredientTrait
     protected override void StartTrait()
     {
         canSpray = true;
+        nextCollisionReportTime = 0f;
         catchable.OnPicked += OnPicked;
         catchable.OnDropped += OnDropped;
     }
@@ -56,6 +58,16 @@ public class IngredientSquid : IngredientTrait
     {
         holdTimer.Tick(Time.deltaTime);
         cooldownTimer.Tick(Time.deltaTime);
+    }
+
+    private void OnCollisionEnter(Collision collision)
+    {
+        if (!IsTraitAvailable || catchable.IsHold || catchable.ParentEntityId > 0 ||
+            collision.relativeVelocity.magnitude < impactThreshold || Time.unscaledTime < nextCollisionReportTime)
+            return;
+
+        if (TryReportCollision(catchable, collision.collider))
+            nextCollisionReportTime = Time.unscaledTime + 0.25f;
     }
 
     private void OnPicked()

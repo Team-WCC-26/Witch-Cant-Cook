@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Protocol;
 using UnityEngine;
 
 [DisallowMultipleComponent]
@@ -30,6 +31,8 @@ public sealed class PlayerRocketController : MonoBehaviour
     private CollisionDetectionMode savedCollisionMode;
     private Vector3 previousRemotePosition;
     private bool hasRemotePosition;
+    private Vector3 titleFlightPosition;
+    private float titleFlightDistance;
 
     private readonly HashSet<int> hitPlayers = new();
     private readonly HashSet<Collider> separatingContacts = new();
@@ -87,6 +90,8 @@ public sealed class PlayerRocketController : MonoBehaviour
         carrot.SetFlightPresentation(true);
         SetFlightAnimation(true);
         LiftForLaunch();
+        titleFlightPosition = brain.Rb.position;
+        titleFlightDistance = 0f;
         carrot.transform.rotation = Quaternion.LookRotation(flightDirection, Vector3.up) *
                                     carrot.FlightRotationOffset;
         Physics.SyncTransforms();
@@ -116,6 +121,7 @@ public sealed class PlayerRocketController : MonoBehaviour
     public bool FixedTick(PlayerCombinedState state)
     {
         if (!IsFlying) return false;
+        SampleTitleFlightDistance();
         UpdateFlightState(state);
         if (!IsFlying) return false;
         if (remoteFlight) return true; // Remote motion comes from existing movement snapshots.
@@ -152,6 +158,7 @@ public sealed class PlayerRocketController : MonoBehaviour
     public void StopFlight()
     {
         if (!IsFlying) return;
+        FlushTitleFlightDistance();
         IsFlying = false;
         bool wasRemote = remoteFlight;
         remoteFlight = false;
@@ -180,6 +187,24 @@ public sealed class PlayerRocketController : MonoBehaviour
         SetFlightAnimation(false);
         if (!wasRemote)
             (brain.StateResolver as LocalPlayerStateResolver)?.SendRocketSnapshot(true);
+    }
+
+    private void SampleTitleFlightDistance()
+    {
+        if (remoteFlight || brain == null || brain.Rb == null) return;
+        Vector3 position = brain.Rb.position;
+        if (RoomHudSession.Instance.StageLogs.IsCollecting)
+            titleFlightDistance += Vector3.Distance(titleFlightPosition, position);
+        titleFlightPosition = position;
+    }
+
+    internal void FlushTitleFlightDistance()
+    {
+        if (!IsFlying || remoteFlight) return;
+        SampleTitleFlightDistance();
+        float distance = titleFlightDistance;
+        titleFlightDistance = 0f;
+        RoomHudSession.Instance.ReportTitleStat(TitleStatType.CarrotFlightDistance, distance);
     }
 
     public void ApplyRemoteFlight(bool flying, Vector3 direction, Vector3 snapshotPosition)
@@ -370,7 +395,7 @@ public sealed class PlayerRocketController : MonoBehaviour
             {
                 Vector3 impactVelocity = flightDirection * Mathf.Max(0.1f, carrot.Settings.rocketSpeed);
                 if (body != null) impactVelocity -= body.linearVelocity;
-                nalchi.ApplyImpact(impactVelocity.magnitude);
+                nalchi.ApplyImpact(impactVelocity.magnitude, collider, brain);
             }
             if (body != null && !body.isKinematic)
                 body.AddForce(flightDirection * Mathf.Max(0f, carrot.Settings.rocketImpactForce), ForceMode.Impulse);
@@ -450,7 +475,7 @@ public sealed class PlayerRocketController : MonoBehaviour
     {
         StopFlight();
         brain.GetComponent<PlayerHitWobble>()?.PlayHit(attackerPosition);
-        brain.Health?.TakeDamage(damage);
+        brain.Health?.TakeDamage(damage, fromPlayer: true);
         if (brain.Rb == null || brain.Rb.isKinematic) return;
         brain.ActionController.Movement.BeginForcedMovement(KnockbackDuration);
         brain.Rb.AddForce(direction.normalized * force, ForceMode.Impulse);

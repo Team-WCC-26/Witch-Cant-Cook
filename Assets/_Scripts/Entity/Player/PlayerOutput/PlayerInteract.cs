@@ -297,7 +297,7 @@ public class PlayerInteract
         SoundManager.GetOrCreate().Play(hitSound, target.transform.position);
         target.GetComponent<PlayerHitWobble>()?.PlayHit(attacker.transform.position);
         if (target.StateResolver is LocalPlayerStateResolver)
-            target.Health?.TakeDamage(attacker.PunchDamage);
+            target.Health?.TakeDamage(attacker.PunchDamage, fromPlayer: attacker != target);
     }
 
 

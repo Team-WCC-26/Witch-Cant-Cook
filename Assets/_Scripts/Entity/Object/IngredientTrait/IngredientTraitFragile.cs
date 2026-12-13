@@ -74,6 +74,8 @@ public class IngredientTraitFragile : IngredientTrait
     {
         isBroken = true;
 
+        if (catchable.NetworkId > 0)
+            RoomHudSession.Instance.ReportTitleStat(TitleStatType.IngredientBreakCount, 1f);
         OnBroken?.Invoke(point, normal);
     }
 }

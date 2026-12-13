@@ -13,7 +13,8 @@ public sealed class RoomHudSession : MonoBehaviour
         Define.eStageCountStat.FellIntoTrashCan,
         Define.eStageCountStat.HitBySquidInk,
         Define.eStageCountStat.ObjectThrown,
-        Define.eStageCountStat.PlayerStunned
+        Define.eStageCountStat.PlayerStunned,
+        Define.eStageCountStat.IngredientBroken
     };
 
     private static RoomHudSession instance;
@@ -184,6 +185,25 @@ public sealed class RoomHudSession : MonoBehaviour
             StageLogs.Increment(stat);
     }
 
+    internal void ReportTitleStat(TitleStatType type, float amount)
+    {
+        if (!StageLogs.IsCollecting || !float.IsFinite(amount) || amount <= 0f) return;
+        ServerManager connection = ServerManager.Instance;
+        if (connection == null || !connection.IsConnected) return;
+
+        if (type == TitleStatType.CarrotFlightDistance)
+            StageLogs.AddCarrotFlightDistance(amount);
+        else if (type == TitleStatType.IngredientBreakCount)
+            StageLogs.Increment(Define.eStageCountStat.IngredientBroken);
+
+        // The server accumulates deltas, so each observation is sent only once.
+        _ = connection.SendData(PacketSerializer.Serialize(new TitleStatReportPacket
+        {
+            StatType = type,
+            Amount = amount
+        }));
+    }
+
     private void OnRoomPendingMoney(ReadOnlyMemory<byte> bytes)
     {
         int total = PacketSerializer.Deserialize<RoomPendingMoneyPacket>(bytes).Money;
@@ -203,6 +223,10 @@ public sealed class RoomHudSession : MonoBehaviour
     private void OnStageStopped(StageStopPacket packet)
     {
         if (!State.ApplyStageTimeEnded()) return;
+        PlayerSpawnManager players = PlayerSpawnManager.Instance;
+        if (players != null && !string.IsNullOrEmpty(players.MyID) &&
+            players.TryGetPlayer(players.MyID, out PlayerBrain player) && player != null)
+            player.Rocket?.FlushTitleFlightDistance();
         StageLogs.EndCollection();
         PlayStageEndSound(SoundId.StageTimeUp);
         StageTimeEnded?.Invoke();
@@ -218,7 +242,7 @@ public sealed class RoomHudSession : MonoBehaviour
         if (data != null && data.IsDataLoaded)
             foreach (Stage stage in data.GetStage().GetAll())
                 if (stage != null && stage.stageNum == State.StageNumber) { goal = stage.goal; break; }
-        if (!State.ApplyStageSettlement(packet.PendingMoney, packet.Money, packet.IsSuccess, goal)) return;
+        if (!State.ApplyStageSettlement(packet.PendingMoney, packet.Money, packet.IsSuccess, goal, packet.Titles)) return;
         StageLogs.EndCollection();
         LogLocalStageStats(State.LatestSettlement);
         stages.PreviewNextStage(State.LatestSettlement);
@@ -247,6 +271,8 @@ public sealed class RoomHudSession : MonoBehaviour
             log.Append($"{StageLogs.KitchenDistanceMeters:F2} m");
         else
             log.Append("미수집");
+        log.AppendLine().Append("CarrotFlightDistance: ")
+            .Append(StageLogs.CarrotFlightDistanceMeters.ToString("F2")).Append(" m");
 
         Debug.Log(log.ToString(), this);
     }

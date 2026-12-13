@@ -333,10 +333,10 @@ public sealed class PlayerBrain : MonoBehaviour
 
     }
 
-    private void SendDamage(int dmg)
+    private void SendDamage(int dmg, bool fromPlayer)
     {
         if (stateResolver is not LocalPlayerStateResolver || Server.ServerManager.Instance == null) return;
-        var packet = new Protocol.PlayerDamagePacket { PlayerId = PlayerId, Damage = dmg };
+        var packet = new Protocol.PlayerDamagePacket { PlayerId = PlayerId, Damage = dmg, FromPlayer = fromPlayer };
         _ = Server.ServerManager.Instance.SendData(Protocol.PacketSerializer.Serialize(packet));
     }
 

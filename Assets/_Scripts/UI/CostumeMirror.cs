@@ -34,6 +34,17 @@ public sealed class CostumeMirror : MonoBehaviour
         "Glove", "Backpack", "Outerwear", "Pants", "Shoe", "Full"
     };
 
+    internal static ushort[] CaptureAppearance(Animator animator)
+    {
+        var appearance = new ushort[PartCount];
+        for (int i = 0; i < appearance.Length; i++)
+            appearance[i] = PlayerAppearanceCatalog.ReadSlot(animator, PartNames[i]);
+        return appearance;
+    }
+
+    internal static void ApplyAppearance(Animator animator, ushort[] appearance) =>
+        PlayerAppearanceCatalog.ApplySlots(animator, PartNames, appearance);
+
     internal static bool IsOpen { get; private set; }
     internal static bool BlocksLobbyShortcuts => IsOpen || lastClosedFrame == Time.frameCount;
     private static int lastClosedFrame = -1;

@@ -1,3 +1,4 @@
+using Protocol;
 using UnityEngine;
 
 [RequireComponent(typeof(CatchableObj))]
@@ -24,6 +25,7 @@ public class IngredientNalchi : IngredientTrait
     private readonly IngredientTraitTimer stunTimer = new();
 
     private bool isStunned;
+    private float nextCollisionReportTime;
     private bool inPan;
     private IngredientReaction reaction;
     private Animator flopAnimator;
@@ -70,7 +72,7 @@ public class IngredientNalchi : IngredientTrait
 
     private void OnCollisionEnter(Collision collision)
     {
-        ApplyImpact(collision.relativeVelocity.magnitude);
+        ApplyImpact(collision.relativeVelocity.magnitude, collision.collider);
     }
 
     #endregion
@@ -90,7 +92,7 @@ public class IngredientNalchi : IngredientTrait
     }
 
     // Also used by scripted collisions that stop short of a physics contact.
-    public void ApplyImpact(float relativeSpeed)
+    public void ApplyImpact(float relativeSpeed, Collider other, PlayerBrain actor = null)
     {
         if (!CanFly || isStunned || catchable.IsHold)
             return;
@@ -99,7 +101,34 @@ public class IngredientNalchi : IngredientTrait
         if (relativeSpeed < minStunImpactSpeed)
             return;
 
-        EnterStun();
+        if (catchable.NetworkId > 0 && Server.ServerManager.Instance != null &&
+            Server.ServerManager.Instance.IsConnected)
+        {
+            if (Time.unscaledTime >= nextCollisionReportTime && TryReportCollision(catchable, other, actor))
+                nextCollisionReportTime = Time.unscaledTime + 0.25f;
+            return;
+        }
+
+        EnterStun(stunDuration);
+    }
+
+    internal void ApplyServerActivation(IngredientActivationPacket packet)
+    {
+        if (!CanFly || catchable.IsHold || catchable.ParentEntityId > 0) return;
+        switch (packet.State)
+        {
+            case IngredientActivationState.Stunned:
+                if (packet.DurationMs > 0)
+                    EnterStun(packet.DurationMs / 1000f);
+                break;
+            case IngredientActivationState.Active:
+            case IngredientActivationState.Reactivated:
+                stunTimer.Stop();
+                flyDelayTimer.Stop();
+                isStunned = false;
+                BeginFly();
+                break;
+        }
     }
 
     protected override void StartTrait()
@@ -109,6 +138,7 @@ public class IngredientNalchi : IngredientTrait
         if (reaction != null) reaction.OnActionCompleted += HandleActionCompleted;
 
         inPan = false;
+        nextCollisionReportTime = 0f;
         isStunned = false;
         IsAutonomous = true;
         flyTrait.StopFlying();
@@ -174,7 +204,7 @@ public class IngredientNalchi : IngredientTrait
     #endregion
 
     #region Stun
-    private void EnterStun()
+    private void EnterStun(float duration)
     {
         isStunned = true;
 
@@ -186,7 +216,7 @@ public class IngredientNalchi : IngredientTrait
         rb.useGravity = true;
         rb.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
 
-        stunTimer.StartTimer(stunDuration, RecoverFromStun);
+        stunTimer.StartTimer(duration, RecoverFromStun);
     }
 
     private void RecoverFromStun()
