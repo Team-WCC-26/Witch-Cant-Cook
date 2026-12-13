@@ -99,7 +99,7 @@ public class JumpPad : Tool
             FireRound = _fireRound,
         };
 
-        Room.BroadCast(PacketSerializer.Serialize(packet, true));
+        Room.BroadCastPacket(packet);
     }
 
     // 로비 복귀 등 도구를 초기 상태로 되돌린다 (ClearKitchenEntities에서 호출)

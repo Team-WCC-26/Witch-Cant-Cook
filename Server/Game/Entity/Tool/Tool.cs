@@ -38,6 +38,6 @@ public abstract class Tool() : Entity, IInteractable
             ToolId = ToolId,
         };
 
-        Room.BroadCast(PacketSerializer.Serialize(packet, true));
+        Room.BroadCastPacket(packet);
     }
 }

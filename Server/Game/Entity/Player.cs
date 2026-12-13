@@ -107,6 +107,7 @@ public class Player : Entity
 
     private PacketBatch _batch = new();        // 라이브 증분 배치
     private PacketBatch _pendingBatch = new(); // 재접속 ACK 전 증분 보관 배치
+    private PacketBatch? _spareBatch;          // 전송 완료된 배치 재사용용 (_batchLock 보호, 용량 상한 이하만 보관)
 
     // 배치 전송 백프레셔: 전송 중에도 라이브 배치에는 계속 쌓이며, 이 상한을 넘으면 세션을 종료한다
     private const int MaxInflightBatchBytes = 64 * 1024;
@@ -304,7 +305,7 @@ public class Player : Entity
             PlayerID = PlayerId
         };
 
-        Room.BroadCast(PacketSerializer.Serialize(packet, true));
+        Room.BroadCastPacket(packet);
     }
 
     public void AddBatch(ReadOnlyMemory<byte> packet)
@@ -334,6 +335,7 @@ public class Player : Entity
         if (ConnectionState != PlayerConnectionState.Live) return;
 
         ReadOnlyMemory<byte> sendBuffer = ReadOnlyMemory<byte>.Empty;
+        PacketBatch? sendBatch = null;
         int generation = 0;
         bool overflow = false;
         int overflowBytes = 0;
@@ -357,8 +359,9 @@ public class Player : Entity
             }
             else if (_batch.WrittenCount > 0)
             {
-                sendBuffer = _batch.Build();
-                _batch = new();
+                sendBatch = _batch;
+                sendBuffer = sendBatch.Build();
+                _batch = RentBatch();
                 _sendInFlight = true;
                 _sendRoom = Room;
                 generation = _sendGeneration;
@@ -372,9 +375,9 @@ public class Player : Entity
             return;
         }
 
-        if (sendBuffer.IsEmpty) return;
+        if (sendBatch == null) return;
 
-        SendBatch(sendBuffer, generation);
+        SendBatch(sendBatch, sendBuffer, generation);
     }
 
     // 재접속 ACK 이후 pending 배치의 누적 증분을 전송한다 (샤드 작업 안에서 호출)
@@ -384,6 +387,7 @@ public class Player : Entity
         if (ConnectionState != PlayerConnectionState.Live) return;
 
         ReadOnlyMemory<byte> sendBuffer = ReadOnlyMemory<byte>.Empty;
+        PacketBatch? sendBatch = null;
         int generation = 0;
 
         lock (_batchLock)
@@ -394,16 +398,17 @@ public class Player : Entity
             if (_sendInFlight) return;
             if (_pendingBatch.WrittenCount == 0) return;
 
-            sendBuffer = _pendingBatch.Build();
-            _pendingBatch = new();
+            sendBatch = _pendingBatch;
+            sendBuffer = sendBatch.Build();
+            _pendingBatch = RentBatch();
             _sendInFlight = true;
             _sendRoom = Room;
             generation = _sendGeneration;
         }
 
-        if (sendBuffer.IsEmpty) return;
+        if (sendBatch == null) return;
 
-        SendBatch(sendBuffer, generation);
+        SendBatch(sendBatch, sendBuffer, generation);
     }
 
     // 재접속 바인딩/퇴장 시 배치를 초기화한다 (미전송 증분 잔량 제거, 샤드 작업 안에서 호출)
@@ -419,6 +424,26 @@ public class Player : Entity
             _sendAborted = false;
             _sendRoom = null;
         }
+    }
+
+    // 배치 대여: 스페어가 있으면 꺼내 쓰고 없으면 새로 만든다 (_batchLock 보유 상태에서 호출)
+    private PacketBatch RentBatch()
+    {
+        PacketBatch? batch = _spareBatch;
+        _spareBatch = null;
+
+        return batch ?? new();
+    }
+
+    // 배치 반환: 라이브/대기 배치와 같은 객체이거나 상한을 넘는 버퍼는 보관하지 않는다 (_batchLock 보유 상태에서 호출)
+    private void ReturnBatch(PacketBatch batch)
+    {
+        if (ReferenceEquals(batch, _batch) || ReferenceEquals(batch, _pendingBatch)) return;
+        if (_spareBatch != null) return;
+        if (batch.Capacity > MaxInflightBatchBytes) return;
+
+        batch.Clear();
+        _spareBatch = batch;
     }
 
     public override void WriteSnapShot(WorldStatePacket packet, DirtyMask mask)
@@ -470,7 +495,7 @@ public class Player : Entity
     }
 
     // 배치 버퍼 전송: 결과를 동기/비동기 어느 쪽으로 받든 정확히 한 번 완료/실패 처리로 보낸다
-    private void SendBatch(ReadOnlyMemory<byte> sendBuffer, int generation)
+    private void SendBatch(PacketBatch batch, ReadOnlyMemory<byte> sendBuffer, int generation)
     {
         IAppSession session = Session;
         ValueTask sendTask;
@@ -482,22 +507,22 @@ public class Player : Entity
         catch (Exception ex)
         {
             SendObserver.ReportFailure(ex, session);
-            OnBatchSendFailed(generation);
+            OnBatchSendFailed(batch, generation);
             return;
         }
 
         if (sendTask.IsCompletedSuccessfully)
         {
             sendTask.GetAwaiter().GetResult();
-            OnBatchSendCompleted(generation);
+            OnBatchSendCompleted(batch, generation);
             return;
         }
 
-        _ = ObserveBatchSendAsync(sendTask, session, generation);
+        _ = ObserveBatchSendAsync(sendTask, session, batch, generation);
     }
 
     // 비동기 배치 전송 관찰: 예외를 삼키지 않고 로그/종료로 처리하며 재시도 루프는 두지 않는다
-    private async Task ObserveBatchSendAsync(ValueTask sendTask, IAppSession session, int generation)
+    private async Task ObserveBatchSendAsync(ValueTask sendTask, IAppSession session, PacketBatch batch, int generation)
     {
         bool success;
 
@@ -516,11 +541,11 @@ public class Player : Entity
         {
             if (success)
             {
-                OnBatchSendCompleted(generation);
+                OnBatchSendCompleted(batch, generation);
             }
             else
             {
-                OnBatchSendFailed(generation);
+                OnBatchSendFailed(batch, generation);
             }
         }
         catch (Exception ex)
@@ -530,13 +555,16 @@ public class Player : Entity
     }
 
     // 배치 전송 완료: 전송 중 쌓인 배치가 있으면 샤드 작업으로 재큐잉한다 (완료 스레드에서 직접 처리하지 않는다)
-    private void OnBatchSendCompleted(int generation)
+    private void OnBatchSendCompleted(PacketBatch batch, int generation)
     {
         Room? room;
         bool flushNeeded;
 
         lock (_batchLock)
         {
+            // 버퍼 소유권은 세대와 무관하게 전송을 시작한 쪽이 정확히 한 번 회수한다
+            ReturnBatch(batch);
+
             if (generation != _sendGeneration) return;
 
             _sendInFlight = false;
@@ -570,10 +598,13 @@ public class Player : Entity
     }
 
     // 배치 전송 실패: 대기 배치를 비우고 ResetBatches 전까지 전송을 동결한다 (재시도 루프 없음)
-    private void OnBatchSendFailed(int generation)
+    private void OnBatchSendFailed(PacketBatch batch, int generation)
     {
         lock (_batchLock)
         {
+            // 버퍼 소유권은 세대와 무관하게 전송을 시작한 쪽이 정확히 한 번 회수한다
+            ReturnBatch(batch);
+
             if (generation != _sendGeneration) return;
 
             _sendInFlight = false;

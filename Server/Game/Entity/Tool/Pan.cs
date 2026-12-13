@@ -73,7 +73,7 @@ public class Pan() : CookingTool(new SingleSlotStorage())
                 ToolEntityId = EntityId
             };
 
-            Room.BroadCast(PacketSerializer.Serialize(pausePacket, true));
+            Room.BroadCastPacket(pausePacket);
         }
     }
 }

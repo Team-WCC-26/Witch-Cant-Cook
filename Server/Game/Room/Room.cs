@@ -17,9 +17,20 @@ public class Room
 
     private readonly HashSet<Entity> _dirtyEntities = new();
 
+    // 파괴된 재료를 재사용하는 룸 단위 풀
+    // (Destroy 스냅샷이 직렬화된 뒤에만 반환하며, 풀 상한을 넘는 재료는 GC에 맡긴다)
+    private const int IngredientPoolCapacity = 256;
+    private readonly Stack<Ingredient> _ingredientPool = new();
+    private readonly List<Ingredient> _destroyedIngredients = new();
+
     // 틱마다 룸 단위 월드 상태 프레임을 만드는 재사용 버퍼
     // Room은 한 샤드에 귀속되므로 이 버퍼는 단일 스레드에서만 쓰인다
     private readonly PacketFrameWriter _tickWriter = new();
+
+    // 이벤트 브로드캐스트용 재사용 버퍼 (샤드 스레드 전용)
+    // BroadCast(AddBatch) 경로 전용이며, AddBatch가 즉시 복사하므로 다음 이벤트에서 다시 써도 안전하다.
+    // 직접 전송(Session.SendAsync) 경로에는 이 버퍼를 넘기면 안 된다.
+    private readonly PacketFrameWriter _eventWriter = new();
 
     // 틱마다 새 객체/리스트를 만들지 않고 재사용하는 월드 상태 패킷
     // (직렬화가 같은 Tick 호출 안에서 끝나므로 다음 틱에 리스트를 비우고 다시 채워도 안전하다)
@@ -179,7 +190,7 @@ public class Room
             StageNum = _stage
         };
 
-        BroadCast(PacketSerializer.Serialize(packet, true));
+        BroadCastPacket(packet);
     }
 
     public void Stop()
@@ -222,6 +233,12 @@ public class Room
         {
             var mask = entity.ConsumeDirtyMask();
             entity.WriteSnapShot(packet, mask);
+
+            // Destroy 스냅샷이 직렬화되기 전에는 풀로 반환하지 않는다 (직렬화 후 일괄 회수)
+            if (mask.HasFlag(DirtyMask.Destroy) && entity is Ingredient ingredient)
+            {
+                _destroyedIngredients.Add(ingredient);
+            }
         }
 
         _dirtyEntities.Clear();
@@ -232,6 +249,8 @@ public class Room
         BroadCast(_tickWriter.WrittenMemory);
 
         FlushSend();
+
+        ReleaseDestroyedIngredients();
 
         _tick++;
     }
@@ -311,7 +330,9 @@ public class Room
 
     public Ingredient GenerateIngredient(int id, out long entityId)
     {
-        Ingredient ingredient = new();
+        Ingredient ingredient = (_ingredientPool.Count > 0) ? _ingredientPool.Pop() : new();
+        ingredient.MarkRented();
+
         entityId = GenerateEntityId();
 
         RegisterEntity(entityId, ingredient);
@@ -450,7 +471,7 @@ public class Room
             PlayerID = player.PlayerId
         };
 
-        BroadCast(PacketSerializer.Serialize(packet, true));
+        BroadCastPacket(packet);
 
         // 정산 확인 대기 중 인원이 줄면 남은 인원 기준으로 로비 복귀를 재평가한다
         CheckAllConfirmed();
@@ -652,6 +673,15 @@ public class Room
             player.AddBatch(packet);
         }
     }
+
+    // 이벤트 패킷을 룸 재사용 버퍼에 직렬화해 브로드캐스트한다 (샤드 스레드 전용)
+    // BroadCast의 AddBatch가 즉시 복사하므로 다음 이벤트에서 버퍼를 다시 써도 안전하다.
+    public void BroadCastPacket<T>(T packet) where T : class
+    {
+        PacketSerializer.Serialize(_eventWriter, packet, true);
+
+        BroadCast(_eventWriter.WrittenMemory);
+    }
     
     public void Notificate(string message)
     {
@@ -662,7 +692,7 @@ public class Room
                 Message = message
             };
 
-            BroadCast(PacketSerializer.Serialize(packet, true));
+            BroadCastPacket(packet);
         });
     }
 
@@ -869,7 +899,7 @@ public class Room
             Money = _money
         };
 
-        BroadCast(PacketSerializer.Serialize(packet, true));
+        BroadCastPacket(packet);
     }
 
     private void BroadCastPendingMoney()
@@ -879,7 +909,7 @@ public class Room
             Money = _pendingMoney
         };
 
-        BroadCast(PacketSerializer.Serialize(packet, true));
+        BroadCastPacket(packet);
     }
 
     public bool ServeDish(long dishId, Player player)
@@ -901,7 +931,7 @@ public class Room
             EjectSeed = (int)TimeUtil.NowMs()
         };
 
-        BroadCast(PacketSerializer.Serialize(packet, true));
+        BroadCastPacket(packet);
 
         return true;
     }
@@ -936,6 +966,35 @@ public class Room
         {
             player.Flush();
         }
+    }
+
+    // 파괴된 재료를 룸 풀로 회수한다 (Destroy 스냅샷 직렬화 이후에 호출해야 한다)
+    // 부모/소지 참조가 남아 있거나 이미 풀에 있거나 풀 상한을 넘으면 회수하지 않고 GC에 맡긴다
+    private void ReleaseDestroyedIngredients()
+    {
+        foreach (var ingredient in _destroyedIngredients)
+        {
+            if (ingredient.InPool) continue;
+            if (ingredient.Parent != null) continue;
+            if (IsHoldingIngredient(ingredient)) continue;
+            if (_ingredientPool.Count >= IngredientPoolCapacity) continue;
+
+            ingredient.ResetForPool();
+            _ingredientPool.Push(ingredient);
+        }
+
+        _destroyedIngredients.Clear();
+    }
+
+    // 파괴된 재료를 어떤 플레이어도 아직 소지하고 있지 않은지 확인한다
+    private bool IsHoldingIngredient(Ingredient ingredient)
+    {
+        foreach (var player in _players)
+        {
+            if (ReferenceEquals(player.HoldingEntity, ingredient)) return true;
+        }
+
+        return false;
     }
 
     private PlayerMovementPacket GetMovementData(Player player)
@@ -981,7 +1040,7 @@ public class Room
             Start();
         }
 
-        BroadCast(PacketSerializer.Serialize(packet, true));
+        BroadCastPacket(packet);
     }
 
     /// <summary>
@@ -1002,7 +1061,7 @@ public class Room
 
         StageStopPacket packet = new();
 
-        BroadCast(PacketSerializer.Serialize(packet, true));
+        BroadCastPacket(packet);
 
         _settleTimer = _timerManager.Schedule(GetMaxPingMs() + 100, this, static room => room.SettleStage());
     }
@@ -1056,7 +1115,7 @@ public class Room
             Titles = titles
         };
 
-        BroadCast(PacketSerializer.Serialize(packet, true));
+        BroadCastPacket(packet);
 
         _awaitingResultConfirm = true;
 
@@ -1084,14 +1143,14 @@ public class Room
         if (stageCleared && SetStage(_stage + 1))
         {
             StageSetPacket stageSet = new() { StageNum = _stage };
-            BroadCast(PacketSerializer.Serialize(stageSet, true));
+            BroadCastPacket(stageSet);
         }
 
         HandleDoorOpened(_doors[DoorId.Lobby]);
 
         LobbyMovePacket packet = new();
 
-        BroadCast(PacketSerializer.Serialize(packet, true));
+        BroadCastPacket(packet);
 
         ClearKitchenEntities();
     }
@@ -1104,7 +1163,7 @@ public class Room
         if (_leaveRoomTrigger == null) return;
         if (!_leaveRoomTrigger.Reset()) return;
 
-        BroadCast(PacketSerializer.Serialize(_leaveRoomTrigger.CreateStatePacket(null), true));
+        BroadCastPacket(_leaveRoomTrigger.CreateStatePacket(null));
     }
 
     // 주방에 남은 엔티티 정리: 재료는 Destroy 동기화로 클라에서도 제거하고,

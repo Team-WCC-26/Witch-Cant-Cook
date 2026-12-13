@@ -135,7 +135,7 @@ public class Pot() : ContainerTool(new MultiSlotStorage()), IFixedTool
             CookingTimeMs = delayMs
         };
 
-        Room.BroadCast(PacketSerializer.Serialize(packet, true));
+        Room.BroadCastPacket(packet);
 
         return true;
     }
@@ -194,7 +194,7 @@ public class Pot() : ContainerTool(new MultiSlotStorage()), IFixedTool
             IngredientID = resultId
         };
 
-        Room.BroadCast(PacketSerializer.Serialize(spawnPacket, true));
+        Room.BroadCastPacket(spawnPacket);
 
         _isCooking = false;
         _cookingDish = null;
@@ -214,7 +214,7 @@ public class Pot() : ContainerTool(new MultiSlotStorage()), IFixedTool
             ResultIngredientId = resultId
         };
 
-        Room.BroadCast(PacketSerializer.Serialize(completePacket, true));
+        Room.BroadCastPacket(completePacket);
 
         EjectAll();
     }
@@ -308,7 +308,7 @@ public class Pot() : ContainerTool(new MultiSlotStorage()), IFixedTool
             packet.EntityIds.Add(entity.EntityId);
         }
 
-        Room.BroadCast(PacketSerializer.Serialize(packet, true));
+        Room.BroadCastPacket(packet);
 
         // 재접속 유예 창 재생 목록 기록 (방출 지점과 같은 샤드 작업/Tick 안에서 관측만 수행)
         ReplayEventSnapshot replayEvent = new()

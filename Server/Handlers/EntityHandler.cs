@@ -19,7 +19,7 @@ public class EntityHandler : PacketHandlerBase
 
             entity.Destroy();
 
-            room.BroadCast(PacketSerializer.Serialize(packet, true));
+            room.BroadCastPacket(packet);
         });
     }
 
@@ -93,7 +93,7 @@ public class EntityHandler : PacketHandlerBase
             // 검증 통과 후 던진 횟수를 칭호 스탯으로 카운트한다
             room.AddTitleStat(session.Player, TitleStatType.ThrowCount, 1);
 
-            room.BroadCast(PacketSerializer.Serialize(packet, true));
+            room.BroadCastPacket(packet);
 
             // 재접속 유예 창 재생 목록 기록 (같은 샤드 작업 안에서 관측만 수행)
             room.RecordReplayEvent(new ReplayEventSnapshot()

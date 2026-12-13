@@ -97,7 +97,7 @@ public abstract class IngredientBehaviour
 
     protected void Broadcast<TPacket>(TPacket packet) where TPacket : class
     {
-        Ingredient.Room.BroadCast(PacketSerializer.Serialize(packet, true));
+        Ingredient.Room.BroadCastPacket(packet);
     }
 
     protected static int EffectSeed() => (int)TimeUtil.NowMs();
