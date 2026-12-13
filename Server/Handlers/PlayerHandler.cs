@@ -47,7 +47,7 @@ public class PlayerHandler : PacketHandlerBase
                     EjectSeed = (int)TimeUtil.NowMs()
                 };
 
-                room.BroadCast(PacketSerializer.Serialize(ejectPacket, true));
+                room.BroadCastPacket(ejectPacket);
 
                 // 재접속 유예 창 재생 목록 기록 (같은 샤드 작업 안에서 관측만 수행)
                 room.RecordReplayEvent(new ReplayEventSnapshot()
@@ -107,7 +107,7 @@ public class PlayerHandler : PacketHandlerBase
             // 후발 참가자 동기화를 위해 서버에도 저장한다 (DB 연동 전까지 세션 수명 유지)
             session.Player.Costume = packet.Costume;
 
-            room.BroadCast(PacketSerializer.Serialize(packet, true));
+            room.BroadCastPacket(packet);
         });
     }
 }

@@ -22,6 +22,9 @@ public class PacketBatch
     // 현재 누적된 바이트 수 (백프레셔 상한 판정용)
     public int WrittenCount => _buffer.WrittenCount;
 
+    // 내부 버퍼의 현재 용량 (스페어 배치 재사용 상한 판정용)
+    public int Capacity => _buffer.Capacity;
+
     public void Clear()
     {
         _buffer.Clear();

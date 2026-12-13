@@ -14,7 +14,7 @@ public class ChatHandler : PacketHandlerBase
 
         session.Player.PushGameplayJob(session, room =>
         {
-            room.BroadCast(PacketSerializer.Serialize(chatPacket, true));
+            room.BroadCastPacket(chatPacket);
         });
     }
 }

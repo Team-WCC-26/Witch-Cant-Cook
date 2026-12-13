@@ -10,7 +10,10 @@ public class Ingredient() : Entity, ICookable, IInteractable
     public int Hp { get; private set; }
     public IngredientStatData Stat { get; private set; }
     public IngredientBehaviour? IngredientBehaviour { get; private set; }
-    
+
+    // 룸 재료 풀에 반환된 상태 (재사용 전까지 스냅샷/동기화 대상이 아니다)
+    internal bool InPool { get; private set; }
+
     internal void InitIngredientId(int id)
     {
         IngredientId = id;
@@ -32,6 +35,27 @@ public class Ingredient() : Entity, ICookable, IInteractable
         };
 
         IngredientBehaviour?.Init(this, Room.TimerManager);
+    }
+
+    // 풀에서 대여됨을 표시한다 (InitEntityId가 더티 마스크를 초기화한 뒤 InitIngredientId가 상태를 채운다)
+    internal void MarkRented()
+    {
+        InPool = false;
+    }
+
+    // 풀 반환 전 상태 초기화: 참조/스냅샷 데이터를 비우고 더티 마스크를 소비한다
+    internal void ResetForPool()
+    {
+        IngredientBehaviour?.Clear();
+        IngredientBehaviour = null;
+        IngredientId = 0;
+        ProcessState = 0;
+        Hp = 0;
+        Stat = null!;
+
+        ConsumeDirtyMask();
+
+        InPool = true;
     }
 
     public override void Destroy()

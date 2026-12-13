@@ -126,6 +126,6 @@ public class LeaveRoomTrigger : Entity, IInteractable, IFixedTool
 
     private void BroadCastState(string? ejectedPlayerId)
     {
-        Room.BroadCast(PacketSerializer.Serialize(CreateStatePacket(ejectedPlayerId), true));
+        Room.BroadCastPacket(CreateStatePacket(ejectedPlayerId));
     }
 }

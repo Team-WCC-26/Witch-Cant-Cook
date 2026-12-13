@@ -19,7 +19,7 @@ public class ToolHandler : PacketHandlerBase
 
             packet.EntityId = entityId;
 
-            room.BroadCast(PacketSerializer.Serialize(packet, true));
+            room.BroadCastPacket(packet);
 
             // 재접속 유예 창 재생 목록 기록 (같은 샤드 작업 안에서 관측만 수행)
             room.RecordReplayEvent(new ReplayEventSnapshot()
@@ -48,7 +48,7 @@ public class ToolHandler : PacketHandlerBase
 
             packet.EntityId = entityId;
 
-            room.BroadCast(PacketSerializer.Serialize(packet, true));
+            room.BroadCastPacket(packet);
 
             // 재접속 유예 창 재생 목록 기록 (같은 샤드 작업 안에서 관측만 수행)
             room.RecordReplayEvent(new ReplayEventSnapshot()
@@ -82,7 +82,7 @@ public class ToolHandler : PacketHandlerBase
         {
             if (room.EnterToolPlayer(packet.ToolEntityId, session.Player))
             {
-                room.BroadCast(PacketSerializer.Serialize(packet, true));
+                room.BroadCastPacket(packet);
             }
         });
     }
@@ -96,7 +96,7 @@ public class ToolHandler : PacketHandlerBase
         {
             if (room.ExitToolPlayer(packet.ToolEntityId, session.Player))
             {
-                room.BroadCast(PacketSerializer.Serialize(packet, true));
+                room.BroadCastPacket(packet);
             }
         });
     }

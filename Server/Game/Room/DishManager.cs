@@ -192,7 +192,7 @@ internal class DishManager
             State = state
         };
 
-        _room.BroadCast(PacketSerializer.Serialize(packet, true));
+        _room.BroadCastPacket(packet);
     }
 
     private void DecreaseOrderCnt()

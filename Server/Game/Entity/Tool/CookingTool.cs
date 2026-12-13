@@ -104,7 +104,7 @@ public abstract class CookingTool(IContainerStorage storage) : ContainerTool(sto
             CookingTimeMs = _timerManager.RemainingTime(_cookTimer)
         };
 
-        Room.BroadCast(PacketSerializer.Serialize(packet, true));
+        Room.BroadCastPacket(packet);
 
         return true;
     }

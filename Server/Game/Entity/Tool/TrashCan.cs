@@ -50,6 +50,6 @@ public class TrashCan() : ContainerTool(new MultiSlotStorage())
             packet.EntityIds.Add(entity.EntityId);
         }
 
-        Room.BroadCast(PacketSerializer.Serialize(packet, true));
+        Room.BroadCastPacket(packet);
     }
 }

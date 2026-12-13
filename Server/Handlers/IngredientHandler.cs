@@ -23,7 +23,7 @@ public class IngredientHandler : PacketHandlerBase
 
             packet.EntityId = entityId;
 
-            room.BroadCast(PacketSerializer.Serialize(packet, true));
+            room.BroadCastPacket(packet);
         });
     }
 
