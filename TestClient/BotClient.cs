@@ -384,7 +384,7 @@ public sealed partial class BotClient
         // 정지 중인 위치는 서버가 다시 보내지 않으므로 기록하지 않는다
         bool probe = !oneShot && _inRoom && _position != _lastProbePosition;
 
-        _movePacket.PlayerId = _playerId;
+        // 실제 클라는 C_PlayerMove에 PlayerId를 보내지 않는다 (서버가 세션으로 송신자를 식별)
         _movePacket.Position = _position;
         _movePacket.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitY, _yaw * MathF.PI / 180f);
         _movePacket.CombinedState = new PlayerCombinedState(
