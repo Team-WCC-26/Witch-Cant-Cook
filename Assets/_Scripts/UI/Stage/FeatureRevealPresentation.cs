@@ -18,8 +18,16 @@ public sealed class FeatureRevealPresentation : MonoBehaviour
     [SerializeField] private Presentation[] presentations;
     [SerializeField, Min(1)] private int previewClearedStage = 1;
 
+    [Header("Stage 1 Intro")]
+    [SerializeField] private bool enableStageOneIntro = true;
+    [SerializeField] private int stageOneIntroBeltId = 80001;
+    [SerializeField, Min(0f)] private float stageOneIntroSpawnWait = 3f;
+    [SerializeField] private FeatureRevealPopup stageOneIntroPopupPrefab;
+    [SerializeField] private FeatureRevealShot[] stageOneIntroShots = Array.Empty<FeatureRevealShot>();
+
     private static FeatureRevealPresentation activePresentation;
     public static bool IsPlaying => activePresentation != null;
+    internal static bool IsStageOneIntroPlaying => IsPlaying && activePresentation.playingStageOneIntro;
 
     private Coroutine playback;
     private Camera previousCamera;
@@ -34,12 +42,37 @@ public sealed class FeatureRevealPresentation : MonoBehaviour
     private Action<int> requestShotConfirmation;
     private Action confirmed;
     private bool reboundCanvas;
+    private StageSelectionSession introStages;
+    private RoomHudSession introRoom;
+    private bool stageOneIntroPlayed;
+    private bool playingStageOneIntro;
 
     private void Awake()
     {
         if (presentationCamera != null)
             presentationCamera.enabled = false;
     }
+
+    private void OnEnable()
+    {
+        if (stageOneIntroShots == null || stageOneIntroShots.Length == 0) return;
+
+        introStages = StageSelectionSession.Instance;
+        introRoom = RoomHudSession.Instance;
+        introStages.KitchenOpenedForStage += OnKitchenOpenedForStage;
+        introRoom.RoomJoined += ResetStageOneIntro;
+        introRoom.RoomLeft += ResetStageOneIntro;
+        introRoom.LobbyMoveReceived += ResetStageOneIntro;
+    }
+
+    private void OnKitchenOpenedForStage()
+    {
+        if (!enableStageOneIntro || stageOneIntroPlayed || introStages.SelectedStageId != 1) return;
+
+        stageOneIntroPlayed = TryPlay(stageOneIntroShots, stageOneIntroPopupPrefab, stageOneIntro: true);
+    }
+
+    private void ResetStageOneIntro() => stageOneIntroPlayed = false;
 
     internal bool HasPresentation(int clearedStage) =>
         presentations != null && Array.Exists(presentations, entry => entry?.clearedStage == clearedStage);
@@ -49,18 +82,24 @@ public sealed class FeatureRevealPresentation : MonoBehaviour
 
     internal bool TryPlay(int clearedStage, Action onConfirmed, Action<int> confirmShot)
     {
+        Presentation entry = presentations == null ? null :
+            Array.Find(presentations, candidate => candidate?.clearedStage == clearedStage);
+        return entry != null && TryPlay(entry.shots, entry.popupPrefab, onConfirmed, confirmShot);
+    }
+
+    private bool TryPlay(FeatureRevealShot[] shots, FeatureRevealPopup popupPrefab,
+        Action onConfirmed = null, Action<int> confirmShot = null, bool stageOneIntro = false)
+    {
         if (!isActiveAndEnabled || IsPlaying || StageReturnFlow.IsSettlementActive ||
             presentationCamera == null || !presentationCamera.gameObject.activeInHierarchy ||
-            popupCanvas == null || !popupCanvas.isActiveAndEnabled || presentations == null)
-            return false;
-
-        Presentation entry = Array.Find(presentations, candidate => candidate?.clearedStage == clearedStage);
-        if (entry == null || !CanPlay(entry)) return false;
+            popupCanvas == null || !popupCanvas.isActiveAndEnabled ||
+            !CanPlay(shots, popupPrefab)) return false;
 
         Camera source = ResolveGameplayCamera();
         if (source == null || !source.isActiveAndEnabled || source == presentationCamera) return false;
 
         activePresentation = this;
+        playingStageOneIntro = stageOneIntro;
         confirmed = onConfirmed;
         requestShotConfirmation = confirmShot;
         StageReturnFlow.StopPlayerActions();
@@ -78,7 +117,7 @@ public sealed class FeatureRevealPresentation : MonoBehaviour
         }
         source.enabled = false;
         presentationCamera.enabled = true;
-        playback = StartCoroutine(Play(entry));
+        playback = StartCoroutine(Play(shots, popupPrefab));
         return true;
     }
 
@@ -89,21 +128,28 @@ public sealed class FeatureRevealPresentation : MonoBehaviour
             Debug.LogWarning("Feature reveal preview requires an active gameplay camera, a popup Canvas, and valid scene shots.", this);
     }
 
-    private static bool CanPlay(Presentation entry)
+    [ContextMenu("Preview Stage 1 Intro (Play Mode)")]
+    private void PreviewStageOneIntro()
     {
-        if (entry.popupPrefab == null || !entry.popupPrefab.IsConfigured ||
-            entry.shots == null || entry.shots.Length == 0) return false;
+        if (Application.isPlaying && !TryPlay(stageOneIntroShots, stageOneIntroPopupPrefab, stageOneIntro: true))
+            Debug.LogWarning("Stage 1 intro preview requires an active gameplay camera, a popup Canvas, and valid scene shots.", this);
+    }
 
-        foreach (FeatureRevealShot shot in entry.shots)
+    private static bool CanPlay(FeatureRevealShot[] shots, FeatureRevealPopup popupPrefab)
+    {
+        if (popupPrefab == null || !popupPrefab.IsConfigured ||
+            shots == null || shots.Length == 0) return false;
+
+        foreach (FeatureRevealShot shot in shots)
             if (shot == null || !shot.IsConfigured) return false;
         return true;
     }
 
-    private IEnumerator Play(Presentation entry)
+    private IEnumerator Play(FeatureRevealShot[] shots, FeatureRevealPopup popupPrefab)
     {
         yield return null;
         shotNumber = 0;
-        foreach (FeatureRevealShot shot in entry.shots)
+        foreach (FeatureRevealShot shot in shots)
         {
             shotNumber++;
             OvenDoorController ovenDoor = shot.OvenDoor;
@@ -124,19 +170,22 @@ public sealed class FeatureRevealPresentation : MonoBehaviour
                     yield return new WaitForSecondsRealtime(shot.PreRevealDelay);
                 yield return SpawnPreviews(spawns, shot.RevealSeconds);
             }
+            if (playingStageOneIntro && shotNumber == 1 && RoomHudSession.Instance.State.IsStageRunning)
+                yield return WaitForIntroIngredient();
+
             if (shot.HoldSeconds > 0f)
                 yield return new WaitForSecondsRealtime(shot.HoldSeconds);
 
-            if (popup == null)
+            if (playingStageOneIntro && shotNumber < shots.Length)
             {
-                popup = Instantiate(entry.popupPrefab, popupCanvas.transform, false);
-                popup.Bind(ConfirmShot);
+                RemovePreview();
+                continue;
             }
-            waitingForShotConfirmation = true;
-            shotConfirmedLocally = false;
-            popup.transform.SetAsLastSibling();
-            popup.Show(shot.PopupImage);
-            yield return new WaitUntil(() => !waitingForShotConfirmation);
+
+            yield return ShowPopup(popupPrefab, shot.PopupImage);
+            if (playingStageOneIntro)
+                yield return ShowPopup(popupPrefab, shot.StageOneIntroSecondPopupImage);
+
             RemovePreview();
         }
 
@@ -144,6 +193,33 @@ public sealed class FeatureRevealPresentation : MonoBehaviour
         playback = null;
         Cancel();
         onConfirmed?.Invoke();
+    }
+
+    private IEnumerator ShowPopup(FeatureRevealPopup popupPrefab, Sprite image)
+    {
+        if (popup == null)
+        {
+            popup = Instantiate(popupPrefab, popupCanvas.transform, false);
+            popup.Bind(ConfirmShot);
+        }
+        waitingForShotConfirmation = true;
+        shotConfirmedLocally = false;
+        popup.transform.SetAsLastSibling();
+        popup.Show(image);
+        yield return new WaitUntil(() => !waitingForShotConfirmation);
+    }
+
+    private IEnumerator WaitForIntroIngredient()
+    {
+        float deadline = Time.unscaledTime + stageOneIntroSpawnWait;
+        while (Time.unscaledTime < deadline)
+        {
+            if (ConveyorBeltRegistry.TryGetBeltById(stageOneIntroBeltId, out ConveyorBeltController belt) &&
+                belt != null && belt.HasItemsOnBelt)
+                yield break;
+
+            yield return null;
+        }
     }
 
     private IEnumerator SpawnPreviews(IReadOnlyList<FeatureRevealShot.PreviewSpawn> spawns, float seconds)
@@ -260,10 +336,21 @@ public sealed class FeatureRevealPresentation : MonoBehaviour
         previousCamera = null;
         confirmed = null;
         requestShotConfirmation = null;
+        playingStageOneIntro = false;
         activePresentation = null;
     }
 
-    private void OnDisable() => Cancel();
+    private void OnDisable()
+    {
+        if (introStages != null) introStages.KitchenOpenedForStage -= OnKitchenOpenedForStage;
+        if (introRoom != null)
+        {
+            introRoom.RoomJoined -= ResetStageOneIntro;
+            introRoom.RoomLeft -= ResetStageOneIntro;
+            introRoom.LobbyMoveReceived -= ResetStageOneIntro;
+        }
+        Cancel();
+    }
 
     internal static void CancelActive()
     {

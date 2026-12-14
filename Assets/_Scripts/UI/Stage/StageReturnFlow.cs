@@ -24,9 +24,11 @@ public sealed class StageReturnFlow : MonoBehaviour
             return instance;
         }
     }
-    public static bool IsInputBlocked => FeatureRevealPresentation.IsPlaying ||
-        (instance != null && (instance.State.BlocksInput ||
-        (instance.room != null && instance.room.State.HasStageTimeExpired(Time.unscaledTimeAsDouble))));
+    public static bool IsInputBlocked => FeatureRevealPresentation.IsPlaying || AreStageActionsBlocked;
+    internal static bool IsConveyorBlocked => AreStageActionsBlocked ||
+        (FeatureRevealPresentation.IsPlaying && !FeatureRevealPresentation.IsStageOneIntroPlaying);
+    private static bool AreStageActionsBlocked => instance != null && (instance.State.BlocksInput ||
+        (instance.room != null && instance.room.State.HasStageTimeExpired(Time.unscaledTimeAsDouble)));
     public static bool IsSettlementActive => instance != null && instance.State.ShowsSettlement;
     public StageReturnState State { get; } = new();
     public string ConfirmationIssue { get; private set; }

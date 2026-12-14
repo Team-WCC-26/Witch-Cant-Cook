@@ -37,6 +37,8 @@ public sealed class FeatureRevealShot : MonoBehaviour
     [SerializeField, Min(0f)] private float revealSeconds = 0.4f;
     [SerializeField, Min(0f)] private float holdSeconds = 0.8f;
     [SerializeField] private Sprite popupImage;
+    [SerializeField, Tooltip("Second image shown after the last shot of the Stage 1 intro.")]
+    private Sprite stageOneIntroSecondPopupImage;
 
     public Transform CameraPosition => cameraPosition != null ? cameraPosition : transform;
     public float MoveSeconds => moveSeconds;
@@ -45,6 +47,7 @@ public sealed class FeatureRevealShot : MonoBehaviour
     public float RevealSeconds => revealSeconds;
     public float HoldSeconds => holdSeconds;
     public Sprite PopupImage => popupImage;
+    internal Sprite StageOneIntroSecondPopupImage => stageOneIntroSecondPopupImage;
 
     internal IReadOnlyList<PreviewSpawn> GetPreviewSpawns()
     {

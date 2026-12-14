@@ -158,10 +158,11 @@ public class ConveyorBeltController : MonoBehaviour, IClientStageResettable
         => itemLookup.TryGetValue(serverItemId, out state);
 
     public bool IsRegistered(long serverItemId) => itemLookup.ContainsKey(serverItemId);
+    internal bool HasItemsOnBelt => itemsOnBelt.Count > 0;
 
     void Update()
     {
-        if (StageReturnFlow.IsInputBlocked) return;
+        if (StageReturnFlow.IsConveyorBlocked) return;
         MoveItemsOnBelt();
         //ScrollBeltTexture();
     }

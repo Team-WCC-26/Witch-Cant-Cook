@@ -82,7 +82,7 @@ public sealed class ConveyorItemMotion : MonoBehaviour, IPoolable
     {
         if (owner == null) return;
         if (!CanRemainOnBelt) { ReleaseToAnotherState(); return; }
-        if (StageReturnFlow.IsInputBlocked) return;
+        if (StageReturnFlow.IsConveyorBlocked) return;
         elapsed += Time.deltaTime;
         RenderAtTime(elapsed);
     }
