@@ -197,9 +197,9 @@ public sealed class LocalPlayerStateResolver : PlayerStateResolver
             if (endingRocket) position = rocketEndPosition;
         }
 
+        // 서버는 세션으로 송신자를 식별하므로 PlayerId를 보내지 않는다 (패킷당 문자열 할당 방지)
         PlayerMovementPacket packet = new()
         {
-            PlayerId = brain.PlayerId,
             Position = DataConverter.UnityToNumerics(position),
             Rotation = DataConverter.UnityToNumerics(facingRotation),
             CombinedState = ProtocolTypeConverter.ToProtocolCombinedState(outgoingState)

@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using SuperSocket.Server.Abstractions.Session;
 using SuperSocket.Server.Host;
 using SuperSocket.Server.Abstractions;
+using SuperSocket.Server.Abstractions.Connections;
 using Protocol;
 
 namespace Server;
@@ -77,6 +78,9 @@ class Program
                 // SuperSocket은 패킷/세션 이벤트를 ILogger로 남긴다.
                 // 기본 수준에서는 패킷 처리 로그가 대량으로 쌓여 할당과 콘솔 I/O가 커지므로 Warning으로 올린다.
                 services.AddLogging(logging => logging.SetMinimumLevel(LogLevel.Warning));
+
+                // 연결별 출력 파이프 세그먼트를 1KB로 줄인 커스텀 커넥션 팩토리를 사용한다
+                services.AddSingleton<IConnectionFactoryBuilder, SmallOutputPipeConnectionFactoryBuilder>();
             })
 
             .ConfigureSuperSocket(options =>
