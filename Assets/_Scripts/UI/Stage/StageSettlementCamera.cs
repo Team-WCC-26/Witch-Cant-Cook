@@ -77,22 +77,27 @@ public sealed class StageSettlementCamera : MonoBehaviour
     private void LateUpdate()
     {
         if (!StageReturnFlow.IsSettlementActive || scrollCanvas == null ||
-            !scrollCanvas.TryGetComponent(out Canvas canvas) || !canvas.isActiveAndEnabled ||
-            canvas.renderMode != RenderMode.WorldSpace)
+            !scrollCanvas.TryGetComponent(out Canvas canvas) || !canvas.isActiveAndEnabled)
         {
             RestoreGameplayCamera();
-            return;
         }
-        if (showingSettlement) return;
+    }
+
+    internal bool TryShow(Canvas canvas)
+    {
+        if (!isActiveAndEnabled || canvas == null || !canvas.isActiveAndEnabled || settlementCamera == null)
+            return false;
+        if (showingSettlement) return settlementCamera.isActiveAndEnabled;
 
         Camera source = ResolveGameplayCamera();
-        if (source == null || source == settlementCamera || settlementCamera == null) return;
+        if (source == null || source == settlementCamera || !source.gameObject.activeInHierarchy) return false;
         // Additional players can render to a different display, viewport or RenderTexture.
         settlementCamera.targetDisplay = source.targetDisplay;
         settlementCamera.targetTexture = source.targetTexture;
         settlementCamera.rect = source.rect;
         settlementCamera.aspect = source.aspect;
-        if (frameScrollOnEntry) FrameScroll();
+        settlementCamera.cullingMask |= 1 << canvas.gameObject.layer;
+        if (frameScrollOnEntry && !TryFrameScroll()) return false;
         previousGameplayCamera = source;
         previousGameplayEnabled = source.enabled;
         // Find only an active pointer so an already hidden one stays hidden on return.
@@ -101,25 +106,30 @@ public sealed class StageSettlementCamera : MonoBehaviour
         source.enabled = false;
         settlementCamera.enabled = true;
         showingSettlement = true;
+        return true;
     }
 
     [ContextMenu("Frame Scroll")]
-    private void FrameScroll()
+    private void FrameScroll() => TryFrameScroll();
+
+    private bool TryFrameScroll()
     {
-        if (settlementCamera == null || scrollCanvas == null) return;
+        if (settlementCamera == null || scrollCanvas == null) return false;
         scrollCanvas.GetWorldCorners(scrollCorners);
         Vector3 up = scrollCorners[1] - scrollCorners[0];
         Vector3 right = scrollCorners[3] - scrollCorners[0];
-        if (up.sqrMagnitude < 0.000001f || right.sqrMagnitude < 0.000001f) return;
+        if (up.sqrMagnitude < 0.000001f || right.sqrMagnitude < 0.000001f) return false;
 
         float aspect = Mathf.Max(0.01f, settlementCamera.aspect);
         float halfHeight = Mathf.Max(up.magnitude * 0.5f, right.magnitude * 0.5f / aspect) * Mathf.Max(1f, frameMargin);
         float halfFov = Mathf.Clamp(settlementCamera.fieldOfView, 1f, 179f) * 0.5f * Mathf.Deg2Rad;
         float distance = Mathf.Max(halfHeight / Mathf.Tan(halfFov), settlementCamera.nearClipPlane * 2f);
+        if (distance >= settlementCamera.farClipPlane) return false;
         if (settlementCamera.orthographic) settlementCamera.orthographicSize = halfHeight;
         Vector3 forward = Vector3.Cross(right, up).normalized;
         Vector3 center = (scrollCorners[0] + scrollCorners[2]) * 0.5f;
         settlementCamera.transform.SetPositionAndRotation(center - forward * distance, Quaternion.LookRotation(forward, up));
+        return true;
     }
 
     private Camera ResolveGameplayCamera()

@@ -8,7 +8,7 @@ using UnityEngine.EventSystems;
 using UnityEngine.InputSystem.UI;
 
 // Keep this controller active while switching its two child/sibling canvases.
-// The stamp uses the world canvas GraphicRaycaster and the local settlement camera.
+// The scroll camera frames the background. The stamp uses the overlay GraphicRaycaster.
 public sealed class StageSettlementWorldUI : MonoBehaviour
 {
     [SerializeField] private GameObject recipeCanvas;
@@ -31,7 +31,7 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
     [SerializeField] private Sprite failureStamp;
     private Canvas interactionCanvas;
     private StageSettlementCamera settlementCameraController;
-    private bool overlayConfigured;
+    private bool screenLayoutConfigured;
     private bool forcedOverlay;
     private RenderMode modeBeforeOverlay;
     private Transform worldCanvasParent;
@@ -42,6 +42,8 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
     private Vector2 worldCanvasAnchorMax;
     private Vector2 worldCanvasSize;
     private int worldCanvasSortingOrder;
+    private Camera worldCanvasCamera;
+    private int worldCanvasDisplay;
     private CanvasScaler overlayScaler;
 
     private const float DefaultWorldBoardScale = 0.002365348f;
@@ -67,12 +69,19 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
                 FindObjectsInactive.Include, FindObjectsSortMode.None));
             GameObject prefab = null;
             bool hasRecipeBoard = false;
+            RecipeScrollView stageRecipe = null;
             foreach (RecipeScrollView recipe in FindObjectsByType<RecipeScrollView>(FindObjectsInactive.Include, FindObjectsSortMode.None))
             {
                 if (recipe == null || recipe.transform.parent == null || !recipe.transform.parent.gameObject.activeInHierarchy) continue;
-                if (!IsRecipeBig(recipe.transform)) continue;
+                if (!IsRecipeBig(recipe.transform))
+                {
+                    if (recipe.GetComponentInParent<StageHudUI>(true) != null)
+                        stageRecipe = recipe;
+                    continue;
+                }
                 bool created = false;
                 StageSettlementWorldUI board = boards.Find(candidate => candidate != null &&
+                    candidate.HasCanvas &&
                     (candidate.recipeCanvas == recipe.gameObject ||
                     (candidate.recipeCanvas == null && candidate.transform.parent == recipe.transform.parent)));
                 if (board == null)
@@ -84,7 +93,7 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
                         // The scene may have provided a board while the Addressable was loading.
                         board = System.Array.Find(FindObjectsByType<StageSettlementWorldUI>(
                             FindObjectsInactive.Include, FindObjectsSortMode.None),
-                            candidate => candidate.recipeCanvas == recipe.gameObject);
+                            candidate => candidate.HasCanvas && candidate.recipeCanvas == recipe.gameObject);
                     }
                     if (board == null)
                     {
@@ -102,14 +111,15 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
             if (!hasRecipeBoard && StageReturnFlow.IsSettlementActive)
             {
                 StageSettlementWorldUI board = boards.Find(candidate => candidate != null &&
-                    candidate.settlementCanvas != null && IsRecipeBig(candidate.transform) &&
+                    candidate.HasCanvas && IsRecipeBig(candidate.transform) &&
                     (candidate.transform.parent == null || candidate.transform.parent.gameObject.activeInHierarchy));
                 if (board != null)
                 {
-                    board.Activate();
+                    if (stageRecipe != null) board.BindRecipe(stageRecipe, false);
+                    else board.Activate();
                     return;
                 }
-                board = boards.Find(candidate => candidate != null && candidate.settlementCanvas != null &&
+                board = boards.Find(candidate => candidate != null && candidate.HasCanvas &&
                     (candidate.transform.parent == null || candidate.transform.parent.gameObject.activeInHierarchy));
                 if (board == null)
                 {
@@ -125,6 +135,8 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
         catch (System.Exception error) { Debug.LogException(error); }
         finally { ensuringBoards = false; }
     }
+
+    private bool HasCanvas => settlementCanvas != null && settlementCanvas.TryGetComponent(out Canvas _);
 
     private static bool TryGetCachedBoard(out GameObject prefab)
     {
@@ -146,12 +158,7 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
     {
         Canvas canvas = settlementCanvas != null ? settlementCanvas.GetComponent<Canvas>() : null;
         if (canvas == null) throw new System.InvalidOperationException("Settlement prefab has no Canvas.");
-        if (!forcedOverlay && canvas.renderMode != RenderMode.ScreenSpaceOverlay)
-        {
-            forcedOverlay = true;
-            modeBeforeOverlay = canvas.renderMode;
-        }
-        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        forcedOverlay = true;
         Activate();
     }
 
@@ -162,10 +169,24 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
         Refresh();
     }
 
-    private void ConfigureOverlay()
+    private void ConfigureOverlay(Camera backgroundCamera)
     {
-        if (overlayConfigured) return;
-        overlayConfigured = true;
+        if (screenLayoutConfigured) return;
+        CaptureCanvasLayout();
+        var rect = (RectTransform)interactionCanvas.transform;
+        rect.SetParent(null, false);
+        interactionCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        if (backgroundCamera != null) interactionCanvas.targetDisplay = backgroundCamera.targetDisplay;
+        interactionCanvas.enabled = true;
+        rect.localScale = Vector3.one;
+        rect.localRotation = Quaternion.identity;
+        rect.anchoredPosition3D = Vector3.zero;
+        interactionCanvas.worldCamera = null;
+    }
+
+    private void CaptureCanvasLayout()
+    {
+        screenLayoutConfigured = true;
         var rect = (RectTransform)interactionCanvas.transform;
         worldCanvasParent = rect.parent;
         worldCanvasScale = rect.localScale;
@@ -175,10 +196,10 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
         worldCanvasAnchorMax = rect.anchorMax;
         worldCanvasSize = rect.sizeDelta;
         worldCanvasSortingOrder = interactionCanvas.sortingOrder;
-        rect.SetParent(null, false);
-        rect.localScale = Vector3.one;
-        interactionCanvas.worldCamera = null;
-        interactionCanvas.sortingOrder = Mathf.Max(interactionCanvas.sortingOrder, 100);
+        worldCanvasCamera = interactionCanvas.worldCamera;
+        worldCanvasDisplay = interactionCanvas.targetDisplay;
+        modeBeforeOverlay = interactionCanvas.renderMode;
+        interactionCanvas.sortingOrder = Mathf.Max(interactionCanvas.sortingOrder, 1000);
         if (!interactionCanvas.TryGetComponent(out CanvasScaler _))
         {
             overlayScaler = interactionCanvas.gameObject.AddComponent<CanvasScaler>();
@@ -192,15 +213,11 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
     private void RestoreCanvasLayout()
     {
         if (interactionCanvas == null) return;
-        if (forcedOverlay)
+        forcedOverlay = false;
+        if (screenLayoutConfigured)
         {
-            forcedOverlay = false;
-            if (interactionCanvas.renderMode == RenderMode.ScreenSpaceOverlay)
-                interactionCanvas.renderMode = modeBeforeOverlay;
-        }
-        if (overlayConfigured)
-        {
-            overlayConfigured = false;
+            screenLayoutConfigured = false;
+            interactionCanvas.renderMode = modeBeforeOverlay;
             if (overlayScaler != null) overlayScaler.enabled = false;
             var rect = (RectTransform)interactionCanvas.transform;
             rect.SetParent(worldCanvasParent, false);
@@ -211,6 +228,8 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
             rect.anchoredPosition3D = worldCanvasPosition;
             rect.sizeDelta = worldCanvasSize;
             interactionCanvas.sortingOrder = worldCanvasSortingOrder;
+            interactionCanvas.worldCamera = worldCanvasCamera;
+            interactionCanvas.targetDisplay = worldCanvasDisplay;
         }
     }
 
@@ -273,7 +292,8 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
 
     private void OnDestroy()
     {
-        if (overlayConfigured && settlementCanvas != null && settlementCanvas != gameObject)
+        if (screenLayoutConfigured && settlementCanvas != null && settlementCanvas != gameObject &&
+            settlementCanvas.transform.parent == null)
             Destroy(settlementCanvas);
     }
 
@@ -281,29 +301,36 @@ public sealed class StageSettlementWorldUI : MonoBehaviour
     {
         bool settling = flow.State.ShowsSettlement && flow.State.Settlement != null;
         bool overlay = interactionCanvas != null && interactionCanvas.renderMode == RenderMode.ScreenSpaceOverlay;
-        bool visible = settling && (overlay || IsRecipeBig(recipeCanvas != null ? recipeCanvas.transform : transform));
-        if (visible && overlay) ConfigureOverlay();
+        bool visible = settling && interactionCanvas != null &&
+            (forcedOverlay || overlay || IsRecipeBig(transform));
         if (recipeCanvas != null) recipeCanvas.SetActive(!settling && originalRecipeActive);
         if (settlementCanvas != null) settlementCanvas.SetActive(visible);
-        if (!visible || !overlay) RestoreCanvasLayout();
-        if (!visible) return;
-
-        if (interactionCanvas != null && interactionCanvas.renderMode == RenderMode.WorldSpace)
+        if (!visible)
         {
-            // Older scene instances can lose their world-scale override when edited as overlays.
-            if (transform.localScale == Vector3.one && interactionCanvas.transform.localScale == Vector3.one)
-                transform.localScale = Vector3.one * DefaultWorldBoardScale;
-            if (settlementCameraController == null)
-                settlementCameraController = StageSettlementCamera.EnsureForScroll(
-                    interactionCanvas.transform as RectTransform);
-            if (settlementCameraController != null)
-                interactionCanvas.worldCamera = settlementCameraController.RenderingCamera;
+            RestoreCanvasLayout();
+            return;
+        }
+
+        if (!screenLayoutConfigured)
+        {
+            Camera background = null;
+            if (!forcedOverlay && interactionCanvas.renderMode == RenderMode.WorldSpace)
+            {
+                if (transform.localScale == Vector3.one && interactionCanvas.transform.localScale == Vector3.one)
+                    transform.localScale = Vector3.one * DefaultWorldBoardScale;
+                if (settlementCameraController == null)
+                    settlementCameraController = StageSettlementCamera.EnsureForScroll(
+                        interactionCanvas.transform as RectTransform);
+                if (settlementCameraController != null && settlementCameraController.TryShow(interactionCanvas))
+                    background = settlementCameraController.RenderingCamera;
+            }
+            ConfigureOverlay(background);
         }
         StageSettlementData result = flow.State.Settlement;
-        if (recipeCanvas != null && loggedRun != result.RunNumber)
+        if (loggedRun != result.RunNumber)
         {
             loggedRun = result.RunNumber;
-            Debug.Log($"[Settlement Board] player={room.Lobby.LocalPlayerId}, recipe={recipeCanvas.transform.parent?.name}, visible={settlementCanvas != null && settlementCanvas.activeInHierarchy}", this);
+            Debug.Log($"[Settlement Board] stage={result.StageNumber}, run={result.RunNumber}, mode={interactionCanvas?.renderMode}, visible={settlementCanvas != null && settlementCanvas.activeInHierarchy}", this);
         }
         if (stageText != null) stageText.text = $"STAGE {result.StageNumber}";
         if (completedCountText != null) completedCountText.text = result.CompletedDishCount.ToString("00", CultureInfo.InvariantCulture);
