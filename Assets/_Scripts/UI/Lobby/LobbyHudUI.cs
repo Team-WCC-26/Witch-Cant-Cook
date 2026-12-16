@@ -23,7 +23,7 @@ public sealed class LobbyHudUI : UIBase
     [SerializeField] private Button confirmReturnButton;
     [SerializeField] private Button cancelReturnButton;
     private static LobbyHudUI modalOwner;
-    public static bool IsInputBlocked => modalOwner != null || RoomTitleReturn.IsRunning;
+    public static bool IsInputBlocked => modalOwner != null || RoleSelectionUI.BlocksInput || RoomTitleReturn.IsRunning;
     private bool returningToTitle;
     private RoomHudSession session;
     private bool showCode = true;
@@ -59,7 +59,7 @@ public sealed class LobbyHudUI : UIBase
             CloseReturnConfirmation();
         RefreshDoorCountdown();
         Keyboard keyboard = Keyboard.current;
-        if (session == null || keyboard == null || CostumeMirror.BlocksLobbyShortcuts) return;
+        if (session == null || keyboard == null || CostumeMirror.BlocksLobbyShortcuts || RoleSelectionUI.BlocksInput) return;
         if (modalOwner == this)
         {
             if (keyboard.escapeKey.wasPressedThisFrame) CancelReturn();

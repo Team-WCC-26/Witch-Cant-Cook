@@ -62,7 +62,7 @@ public class IngredientDamageController : MonoBehaviour
 
         brain.Health.TakeDamage(CalculateDamage(), IsOtherPlayer(attackerId, brain));
         if (impactSpeed > MinDamageSpeed)
-            brain.ActionController.Movement.ApplyIngredientKnockback(impactVelocity);
+            ApplyKnockback(brain);
     }
 
     private void OnDisable()
@@ -89,7 +89,14 @@ public class IngredientDamageController : MonoBehaviour
         brain.Health.TakeDamage(CalculateDamage(), IsOtherPlayer(throwerPlayerId, brain));
         ClearThrowDamage();
         if (impactSpeed > MinDamageSpeed)
-            brain.ActionController.Movement.ApplyIngredientKnockback(impactVelocity);
+            ApplyKnockback(brain);
+    }
+
+    private void ApplyKnockback(PlayerBrain victim)
+    {
+        RoleSelectionUI.RoleCard attackerRole = catchable.LastHolderPlayerId != victim.PlayerId
+            ? catchable.ThrowerRole : null;
+        victim.ActionController.Movement.ApplyHitKnockback(impactVelocity, victim.KnockbackSpeed, attackerRole);
     }
 
     private void ArmThrowDamage(Vector3 velocity)

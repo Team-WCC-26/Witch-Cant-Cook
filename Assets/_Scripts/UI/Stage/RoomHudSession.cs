@@ -99,6 +99,7 @@ public sealed class RoomHudSession : MonoBehaviour
 
     public void OnRoomLeft()
     {
+        RoleSelectionUI.ClearRoom();
         ResetRoom();
         SoundManager.GetOrCreate().PlayBgm(SoundId.MenuBgm);
         RoomLeft?.Invoke();
