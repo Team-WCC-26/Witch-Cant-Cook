@@ -36,6 +36,5 @@ public class PasswordInput : MonoBehaviour
         if (string.IsNullOrEmpty(_passwordInput.text)) return;
 
         OnButtonClicked?.Invoke(_id, _passwordInput.text);
-        gameObject.SetActive(false);
     }
 }

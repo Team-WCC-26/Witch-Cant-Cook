@@ -41,6 +41,7 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
 
     private void OnDisable()
     {
+        RoleSelectionUI.CompleteAdmission(false);
         if (registeredServer != null)
         {
             registeredServer.UnRegisterHandler(_getRoomID);
@@ -113,14 +114,32 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
             RoomPassword = password
         };
 
-        _ = ServerManager.Instance.SendData(PacketSerializer.Serialize(packet));
+        RoleSelectionUI.RequestAdmission(() => SendJoinRequest(packet));
+    }
+
+    private async void SendJoinRequest(JoinRoomPacket packet)
+    {
+        try
+        {
+            if (ServerManager.Instance == null || !ServerManager.Instance.IsConnected)
+                throw new InvalidOperationException("The server is disconnected.");
+            await ServerManager.Instance.SendData(PacketSerializer.Serialize(packet));
+            if (this != null && _passwordInput != null) _passwordInput.gameObject.SetActive(false);
+        }
+        catch (Exception exception)
+        {
+            RoleSelectionUI.CompleteAdmission(false);
+            Debug.LogException(exception, this);
+        }
     }
 
     private void JoinRoom(ReadOnlyMemory<byte> data)
     {
         var packet = MemoryPackSerializer.Deserialize<JoinRoomPacket>(data.Span);
 
-        if (packet.RoomId == "N" || packet.RoomId == "F") return;
+        bool joined = packet.RoomId != "N" && packet.RoomId != "F";
+        ushort roleBodySlot = RoleSelectionUI.CompleteAdmission(joined);
+        if (!joined) return;
         StageSelectionSession.Instance.OnRoomJoined();
 
         //_chat.gameObject.SetActive(true);
@@ -128,6 +147,8 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
         PlayerSpawnManager.Instance.MyID = packet.PlayerId;
 
         SpawnPlayer(packet.PlayerId);
+        if (roleBodySlot != 0 && PlayerSpawnManager.Instance.TryGetPlayer(packet.PlayerId, out PlayerBrain localPlayer))
+            RoleSelectionUI.ApplyAdmittedRole(localPlayer, roleBodySlot);
 
         //방에 2명 이상일 때만 이거 실행하도록 하기.
         if (packet.PlayerCnt >= 2)

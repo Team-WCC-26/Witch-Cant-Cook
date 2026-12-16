@@ -46,7 +46,8 @@ public class LobbyCreator : MonoBehaviour
         _icon.sprite = string.IsNullOrEmpty(value) ? _publicSprite : _privateSprite;
     }
 
-    public async void CreateLobby()
+    /// <summary>Requests room creation with the current form values.</summary>
+    public void CreateLobby()
     {
         CreateRoomPacket packet = new()
         {
@@ -54,13 +55,21 @@ public class LobbyCreator : MonoBehaviour
             RoomPassword = _passwordInput.text,
         };
 
+        RoleSelectionUI.RequestAdmission(() => SendCreateRequest(packet));
+    }
+
+    private async void SendCreateRequest(CreateRoomPacket packet)
+    {
         try
         {
+            if (ServerManager.Instance == null || !ServerManager.Instance.IsConnected)
+                throw new System.InvalidOperationException("The server is disconnected.");
             await ServerManager.Instance.SendData(PacketSerializer.Serialize(packet));
             if (this != null) gameObject.SetActive(false);
         }
         catch (System.Exception exception)
         {
+            RoleSelectionUI.CompleteAdmission(false);
             Debug.LogException(exception, this);
         }
     }

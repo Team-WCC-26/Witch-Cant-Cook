@@ -1,4 +1,5 @@
 using System;
+using Server;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -8,12 +9,16 @@ using UnityEngine.UI;
 public sealed class RoleSelectionUI : UIBase
 {
     [Serializable]
-    private sealed class RoleCard
+    internal sealed class RoleCard
     {
         [SerializeField] internal Button button;
         [SerializeField] internal GameObject selectionFrame;
         [SerializeField] internal RawImage preview;
-        [SerializeField] internal ushort bodySlot = 1;
+        [SerializeField] internal ushort bodySlot;
+        [SerializeField] internal float moveMultiplier = 1f;
+        [SerializeField] internal float throwMultiplier = 1f;
+        [SerializeField] internal float incomingKnockbackMultiplier = 1f;
+        [SerializeField] internal float outgoingKnockbackMultiplier = 1f;
     }
 
     [SerializeField] private RoleCard[] cards;
@@ -21,31 +26,43 @@ public sealed class RoleSelectionUI : UIBase
     [SerializeField] private Button confirmBtn;
     [SerializeField] private TMP_Text status;
     [SerializeField] private GameObject previewCharacter;
+    [SerializeField] private float punchKnockbackSpeed = 8f;
 
+    private static RoleSelectionUI configuredPanel;
     private static RoleSelectionUI activePanel;
     private static int openRequest;
     private static bool opening;
     private GameObject previewRig;
     private int selectedIndex = -1;
-    private bool leaving;
+    private static ushort pendingBodySlot;
+    private Action admission;
 
     internal static bool BlocksInput => opening || activePanel != null;
+#if WCC_ROLE_SELECTION
+    internal static bool IsEnabled => true;
+#else
+    internal static bool IsEnabled => false;
+#endif
+    internal static float PunchKnockbackSpeed =>
+        IsEnabled && configuredPanel != null ? configuredPanel.punchKnockbackSpeed : 0f;
 
     #region Unity Callbacks
     protected override void Awake()
     {
         base.Awake();
+        if (IsEnabled) configuredPanel = this;
         for (int index = 0; index < cards.Length; index++)
         {
             int cardIndex = index;
             cards[index].button.onClick.AddListener(() => Select(cardIndex));
         }
-        backBtn.onClick.AddListener(LeaveRoom);
+        backBtn.onClick.AddListener(Close);
         confirmBtn.onClick.AddListener(Confirm);
     }
 
     private void OnDisable()
     {
+        admission = null;
         if (activePanel == this) activePanel = null;
         foreach (RoleCard card in cards)
         {
@@ -59,7 +76,36 @@ public sealed class RoleSelectionUI : UIBase
     }
     #endregion
 
-    internal static async void Open()
+    internal static void RequestAdmission(Action send)
+    {
+        if (!IsEnabled)
+        {
+            send();
+            return;
+        }
+
+        if (ServerManager.Instance == null || !ServerManager.Instance.IsConnected)
+        {
+            CompleteAdmission(false);
+            return;
+        }
+        if (!BlocksInput && pendingBodySlot == 0) Open(send);
+    }
+
+    internal static ushort CompleteAdmission(bool succeeded)
+    {
+        ushort bodySlot = pendingBodySlot;
+        pendingBodySlot = 0;
+        return succeeded ? bodySlot : (ushort)0;
+    }
+
+    internal static void ClearRoom()
+    {
+        CompleteAdmission(false);
+        Close();
+    }
+
+    private static async void Open(Action send)
     {
         int request = ++openRequest;
         opening = true;
@@ -73,6 +119,7 @@ public sealed class RoleSelectionUI : UIBase
             }
 
             activePanel = panel;
+            panel.admission = send;
             panel.ResetSelection();
             panel.LoadPreviews();
         }
@@ -93,11 +140,18 @@ public sealed class RoleSelectionUI : UIBase
         if (activePanel != null) UIManager.Hide<RoleSelectionUI>();
     }
 
+    internal static RoleCard FindRole(ushort bodySlot)
+    {
+        if (bodySlot == 0 || configuredPanel == null) return null;
+        foreach (RoleCard card in configuredPanel.cards)
+            if (card.bodySlot == bodySlot) return card;
+        return null;
+    }
+
     private void ResetSelection()
     {
         Canvas canvas = GetComponent<Canvas>();
         canvas.overrideSorting = true;
-        leaving = false;
         status.text = string.Empty;
         backBtn.interactable = true;
         Select(-1);
@@ -114,14 +168,14 @@ public sealed class RoleSelectionUI : UIBase
             previewRig.transform.position = Vector3.up * 10000f;
             var rig = previewRig.AddComponent<MirrorPreviewRig>();
             var outfits = new ushort[cards.Length][];
-            for (int index = 0; index < cards.Length; index++)
+            for (int index = 0; index < outfits.Length; index++)
                 outfits[index] = CostumeMirror.CreateBodyOnlyPreviewSlots(cards[index].bodySlot);
 
             rig.InitializeAtlas(previewCharacter, gameObject.layer, CostumeMirror.PreviewPartNames, outfits);
-            for (int index = 0; index < cards.Length; index++)
+            for (int index = 0; index < outfits.Length; index++)
             {
                 RawImage preview = cards[index].preview;
-                preview.uvRect = new Rect((float)index / cards.Length, 0f, 1f / cards.Length, 1f);
+                preview.uvRect = new Rect((float)index / outfits.Length, 0f, 1f / outfits.Length, 1f);
                 preview.texture = rig.Texture;
                 preview.enabled = true;
             }
@@ -137,7 +191,6 @@ public sealed class RoleSelectionUI : UIBase
 
     private void Select(int index)
     {
-        if (leaving) return;
         selectedIndex = index;
         for (int card = 0; card < cards.Length; card++)
             cards[card].selectionFrame.SetActive(card == selectedIndex);
@@ -146,28 +199,28 @@ public sealed class RoleSelectionUI : UIBase
 
     private void Confirm()
     {
-        if (!leaving && selectedIndex >= 0) Close();
+        if (selectedIndex < 0 || admission == null) return;
+        ushort bodySlot = cards[selectedIndex].bodySlot;
+        if (FindRole(bodySlot) != cards[selectedIndex] || bodySlot > PlayerAppearanceCatalog.VariantCount("Body"))
+        {
+            status.text = "직업 피부색 설정을 확인해 주세요.";
+            return;
+        }
+        pendingBodySlot = bodySlot;
+        Action send = admission;
+        Close();
+        send();
     }
 
-    private async void LeaveRoom()
+    internal static async void ApplyAdmittedRole(PlayerBrain player, ushort bodySlot)
     {
-        if (leaving || RoomTitleReturn.IsRunning) return;
-        leaving = true;
-        backBtn.interactable = false;
-        confirmBtn.interactable = false;
-        status.text = string.Empty;
         try
         {
-            await RoomTitleReturn.RunAsync();
+            await CostumeMirror.ApplyAndSendRoleCostume(player, bodySlot);
         }
         catch (Exception exception)
         {
-            Debug.LogException(exception);
-            if (this == null || activePanel != this) return;
-            leaving = false;
-            backBtn.interactable = true;
-            confirmBtn.interactable = selectedIndex >= 0;
-            status.text = "방을 나가지 못했습니다. 다시 시도해 주세요.";
+            Debug.LogException(exception, player);
         }
     }
 }

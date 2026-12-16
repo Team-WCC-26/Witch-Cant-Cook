@@ -27,19 +27,27 @@ public class PlayerMovement
     public bool IsEjectionActive { get; private set; }
     public bool IsForcedMovementActive => IsEjectionActive || Time.time < forcedMovementUntil;
 
+    /// <summary>Applies movement from an ingredient impact.</summary>
     public void ApplyIngredientKnockback(Vector3 incomingVelocity)
     {
+        ApplyHitKnockback(incomingVelocity, brain.KnockbackSpeed, null);
+    }
+
+    internal void ApplyHitKnockback(Vector3 incomingVelocity, float baseSpeed, RoleSelectionUI.RoleCard attackerRole)
+    {
+        baseSpeed *= brain.SelectedRole?.incomingKnockbackMultiplier ?? 1f;
+        baseSpeed *= attackerRole?.outgoingKnockbackMultiplier ?? 1f;
         if (!CanApplyPhysics || brain.StateResolver is not LocalPlayerStateResolver ||
             brain.StateResolver.CurrentState.PhysicalMode != PlayerPhysicalMode.Default ||
             brain.ActionController.IsRagdollActive || brain.Rocket.IsFlying ||
             IsForcedMovementActive || brain.Health == null || brain.Health.CurHealth <= 0f ||
-            brain.Health.IsDmgBlocked || brain.KnockbackSpeed <= 0f) return;
+            brain.Health.IsDmgBlocked || baseSpeed <= 0f) return;
 
         Vector3 transferredVelocity = Vector3.ProjectOnPlane(incomingVelocity, Vector3.up);
         if (transferredVelocity.sqrMagnitude <= 0.0001f) return;
 
         BeginForcedMovement(brain.KnockbackDuration, true);
-        transferredVelocity = transferredVelocity.normalized * brain.KnockbackSpeed;
+        transferredVelocity = transferredVelocity.normalized * baseSpeed;
         Vector3 horizontalVelocity = Vector3.ProjectOnPlane(rb.linearVelocity, Vector3.up);
         rb.AddForce(transferredVelocity - horizontalVelocity, ForceMode.VelocityChange);
     }
@@ -140,7 +148,7 @@ public class PlayerMovement
             moveDir.Normalize();
         }
 
-        float speed = (isRun ? moveSpeed * runMultiplier : moveSpeed) * SpeedMultiplier;
+        float speed = (isRun ? moveSpeed * runMultiplier : moveSpeed) * SpeedMultiplier * (brain.SelectedRole?.moveMultiplier ?? 1f);
         Vector3 targetVelocity = moveDir * speed;
 
         // 목표 속도가 현재보다 커지는 "가속" 상황은 항상 즉각 반응하게 두고(입력이 먹통처럼 느껴지지 않게),

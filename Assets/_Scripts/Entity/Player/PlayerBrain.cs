@@ -39,6 +39,8 @@ public sealed class PlayerBrain : MonoBehaviour
 
     [field: Header("Network")]
     [field: SerializeField] public string PlayerId { get; set; } = null;
+    internal ushort RoleBodySlot { get; set; }
+    internal RoleSelectionUI.RoleCard SelectedRole => RoleSelectionUI.FindRole(RoleBodySlot);
 
     [field: Header("Base Move")]
     [field: SerializeField] public float MoveSpeed { get; private set; }
@@ -229,6 +231,7 @@ public sealed class PlayerBrain : MonoBehaviour
     {
         Rocket?.StopFlight();
         PlayerId = id;
+        RoleBodySlot = 0;
         PlayerAppearanceCatalog.Apply(this, id);
 
         if (Health != null)

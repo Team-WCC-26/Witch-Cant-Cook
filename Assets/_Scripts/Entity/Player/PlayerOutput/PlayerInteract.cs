@@ -287,7 +287,11 @@ public class PlayerInteract
     private void ApplyPlayerPunch(PlayerHitWobble playerHit)
     {
         if (playerHit == null) return;
-        ApplyPlayerHit(brain, playerHit.GetComponent<PlayerBrain>(), SoundId.Punch);
+        PlayerBrain target = playerHit.GetComponent<PlayerBrain>();
+        ApplyPlayerHit(brain, target, SoundId.Punch);
+        if (RoleSelectionUI.IsEnabled && target != null && target != brain)
+            target.ActionController.Movement.ApplyHitKnockback(
+                target.transform.position - brain.transform.position, RoleSelectionUI.PunchKnockbackSpeed, brain.SelectedRole);
     }
 
 // Share victim-owned health requests, hit feedback and damage settings across attacks.
@@ -495,7 +499,10 @@ public class PlayerInteract
     private void GetThrowLaunch(CatchableObj target, out Vector3 startPos, out Vector3 velocity)
     {
         startPos = GetThrowPosition(target);
-        velocity = GetThrowDirection(GetThrowOrigin()) * GetThrowForce();
+        float force = brain.ThrowForce;
+        if (target.Data is Ingredient)
+            force *= brain.SelectedRole?.throwMultiplier ?? 1f;
+        velocity = GetThrowDirection(GetThrowOrigin()) * force;
     }
 
     private Transform GetThrowOrigin()
@@ -529,10 +536,6 @@ public class PlayerInteract
         return (yawOffset * pitchOffset * origin.forward).normalized;
     }
 
-    private float GetThrowForce()
-    {
-        return brain.ThrowForce;
-    }
     #endregion
 
     #region Find Interactable Target

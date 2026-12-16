@@ -42,7 +42,7 @@ public class IngredientDamageController : MonoBehaviour
 
         brain.Health.TakeDamage(CalculateDamage());
         if (impactSpeed > MinDamageSpeed)
-            brain.ActionController.Movement.ApplyIngredientKnockback(impactVelocity);
+            ApplyKnockback(brain);
     }
 
     private void OnDisable()
@@ -67,7 +67,14 @@ public class IngredientDamageController : MonoBehaviour
         impactSpeed = incomingVelocity.magnitude;
         brain.Health.TakeDamage(CalculateDamage());
         if (impactSpeed > MinDamageSpeed)
-            brain.ActionController.Movement.ApplyIngredientKnockback(impactVelocity);
+            ApplyKnockback(brain);
+    }
+
+    private void ApplyKnockback(PlayerBrain victim)
+    {
+        RoleSelectionUI.RoleCard attackerRole = catchable.LastHolderPlayerId != victim.PlayerId
+            ? catchable.ThrowerRole : null;
+        victim.ActionController.Movement.ApplyHitKnockback(impactVelocity, victim.KnockbackSpeed, attackerRole);
     }
 
     // 지정된 시간 동안 재료의 충돌 피해를 비활성화한다.

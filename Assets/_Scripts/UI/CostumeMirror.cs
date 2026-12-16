@@ -135,6 +135,7 @@ public sealed class CostumeMirror : MonoBehaviour
 
     internal static void ApplyReceivedCostume(PlayerBrain target, CostumeData costume)
     {
+        if (RoleSelectionUI.IsEnabled && costume.Body == 0) return;
         ushort[] received =
         {
             costume.Hair, costume.Hat, costume.Mustache, costume.Eyebrow,
@@ -145,6 +146,19 @@ public sealed class CostumeMirror : MonoBehaviour
             if (received[index] > PlayerAppearanceCatalog.VariantCount(PartNames[index])) return;
 
         PlayerAppearanceCatalog.ApplySlots(target.Animator, PartNames, received);
+        if (RoleSelectionUI.IsEnabled) target.RoleBodySlot = costume.Body;
+    }
+
+    internal static async Cysharp.Threading.Tasks.UniTask ApplyAndSendRoleCostume(PlayerBrain player, ushort bodySlot)
+    {
+        if (bodySlot == 0 || bodySlot > PlayerAppearanceCatalog.VariantCount("Body") ||
+            ServerManager.Instance == null || !ServerManager.Instance.IsConnected)
+            throw new InvalidOperationException("Cannot apply the selected role costume.");
+
+        var costume = new CostumeData(body: bodySlot);
+        var packet = new CostumeChangePacket { PlayerId = player.PlayerId, Costume = costume };
+        await ServerManager.Instance.SendData(PacketSerializer.Serialize(packet));
+        if (player != null) ApplyReceivedCostume(player, costume);
     }
 
     private void Initialize(PlayerBrain owner)
@@ -218,6 +232,7 @@ public sealed class CostumeMirror : MonoBehaviour
 
     private void Step(int part, int direction)
     {
+        if (part == (int)PartSlot.Body && player.SelectedRole != null) return;
         int count = PlayerAppearanceCatalog.VariantCount(PartNames[part]);
         if (count == 0) return;
         int firstSlot = part == (int)PartSlot.Body ? 1 : 0;
@@ -235,8 +250,9 @@ public sealed class CostumeMirror : MonoBehaviour
             bool allowed = count > 0 && (slots[(int)PartSlot.FullBody] == 0 || index == (int)PartSlot.Body || index == (int)PartSlot.FullBody);
             indices[index].text = allowed ? $"{slots[index]} / {count}" : string.Empty;
             RefreshThumbnail(index, allowed);
-            buttons[index, 0].interactable = allowed;
-            buttons[index, 1].interactable = allowed;
+            bool canChange = allowed && (index != (int)PartSlot.Body || player.SelectedRole == null);
+            buttons[index, 0].interactable = canChange;
+            buttons[index, 1].interactable = canChange;
         }
     }
 
@@ -285,6 +301,8 @@ public sealed class CostumeMirror : MonoBehaviour
     private void Confirm()
     {
         if (!isActiveAndEnabled || player == null || ServerManager.Instance == null) return;
+        if (player.SelectedRole != null)
+            slots[(int)PartSlot.Body] = player.SelectedRole.bodySlot;
         if (slots[(int)PartSlot.FullBody] != 0)
             for (int index = 0; index < (int)PartSlot.FullBody; index++)
                 if (index != (int)PartSlot.Body) slots[index] = 0;

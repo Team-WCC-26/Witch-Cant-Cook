@@ -127,6 +127,7 @@ public class CatchableObj : MonoBehaviour, IPoolable, IInteractTarget
 
     // Keep collision authority after OnDrop/OnThrow clears Holder.
     public string LastHolderPlayerId { get; private set; }
+    internal RoleSelectionUI.RoleCard ThrowerRole { get; private set; }
     public bool IsLocalOwner =>
         !string.IsNullOrEmpty(LastHolderPlayerId) &&
         PlayerSpawnManager.Instance != null &&
@@ -236,6 +237,7 @@ public class CatchableObj : MonoBehaviour, IPoolable, IInteractTarget
 
         Holder = null;
         LastHolderPlayerId = null;
+        ThrowerRole = null;
         IsHold = false;
         IsRespawning = false;
         IsSubmissionPending = false;
@@ -252,6 +254,7 @@ public class CatchableObj : MonoBehaviour, IPoolable, IInteractTarget
         bool playPickSound = !IsHold || Holder != holder;
         Holder = holder;
         LastHolderPlayerId = holder != null ? holder.PlayerId : null;
+        ThrowerRole = null;
 
         releaseFromPrep?.Invoke(this);
         releaseFromPrep = null;
@@ -264,6 +267,7 @@ public class CatchableObj : MonoBehaviour, IPoolable, IInteractTarget
 
     public void OnDrop()
     {
+        ThrowerRole = null;
         bool wasHeld = IsHold;
         Holder = null;
 
@@ -276,6 +280,10 @@ public class CatchableObj : MonoBehaviour, IPoolable, IInteractTarget
 
     public void OnThrow()
     {
+        ThrowerRole = RoleSelectionUI.IsEnabled &&
+            !string.IsNullOrEmpty(LastHolderPlayerId) && PlayerSpawnManager.Instance != null &&
+            PlayerSpawnManager.Instance.TryGetPlayer(LastHolderPlayerId, out PlayerBrain thrower)
+                ? thrower.SelectedRole : null;
         Holder = null;
 
         IsHold = false;
