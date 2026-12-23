@@ -236,9 +236,15 @@ public class SessionRegistry
         Console.WriteLine($"[SessionRegistry] session detached: session={session.SessionID}, player={recordPlayer.PlayerId}");
     }
 
-    // === 재접속 요청: 토큰 해시 검증 후 Detached → Rebinding 전이 (lock으로 1회 보장) ===
+    // === 재접속 요청: 토큰 해시 검증 후 Detached/Active/진행 중 세션에서 Rebinding 전이 (lock으로 1회 보장) ===
     public void OnReconnectRequest(Session session, ReconnectRequestPacket packet)
     {
+        if (string.IsNullOrEmpty(packet.ReconnectToken))
+        {
+            SendReconnectReject(session, ReconnectFailureReason.InvalidToken);
+            return;
+        }
+
         string tokenHash = Sha256Hex(System.Text.Encoding.UTF8.GetBytes(packet.ReconnectToken));
 
         if (!_recordsByTokenHash.TryGetValue(tokenHash, out SessionRecord? record))
@@ -252,10 +258,12 @@ public class SessionRegistry
         bool expireAndCleanup = false;
         bool resendResult = false;
         bool resendSnapshot = false;
+        bool skipRebind = false;
         int resultGeneration = 0;
         long resultSnapshotId = 0;
         string resultRoomId = "";
         byte[]? resultPayload = null;
+        Session? supersededSession = null;
 
         lock (record.Lock)
         {
@@ -270,21 +278,45 @@ public class SessionRegistry
                     break;
 
                 case SessionRecordState.Active:
-                    if (ReferenceEquals(record.Session, session) && record.SnapshotId != 0
-                        && packet.RequestId == record.LastReconnectRequestId)
+                    if (ReferenceEquals(record.Session, session))
                     {
-                        // 현재 바인딩 세션의 동일 요청 재전송: 결과만 재전송한다 (멱등)
-                        resendResult = true;
-                        resultGeneration = record.BindingGeneration;
-                        resultSnapshotId = record.SnapshotId;
-                        resultRoomId = record.Room?.Id ?? "";
+                        if (record.SnapshotId != 0 && packet.RequestId == record.LastReconnectRequestId)
+                        {
+                            // 현재 바인딩 세션의 동일 요청 재전송: 결과만 재전송한다 (멱등)
+                            resendResult = true;
+                            resultGeneration = record.BindingGeneration;
+                            resultSnapshotId = record.SnapshotId;
+                            resultRoomId = record.Room?.Id ?? "";
+                        }
+                        else
+                        {
+                            // 이미 활성 바인딩된 동일 세션의 비멱등 재접속 요청은 거부한다
+                            reject = true;
+                            reason = ReconnectFailureReason.SessionActive;
+                        }
+
+                        break;
                     }
-                    else
+
+                    // 하프오픈 단절(클라 15초 워치독 vs 서버 45초 하트비트)에서는 구세션 종료가 아직
+                    // 감지되지 않아 Active가 유지된다. 유효한 256bit 재접속 토큰을 제시한 신세션이
+                    // 기존 활성 세션을 즉시 인계받아 45초 타임아웃 대기 없이 재바인딩한다.
+                    supersededSession = record.Session;
+
+                    if (supersededSession != null)
                     {
-                        // 다른 세션이 활성 바인딩 중
-                        reject = true;
-                        reason = ReconnectFailureReason.SessionActive;
+                        supersededSession.Superseded = true;
                     }
+
+                    // 재생 이벤트 필터 기준 시각을 구세션의 마지막 수신 시각으로 맞춰 침묵 구간 이벤트를 보존한다
+                    long activeNowMs = Environment.TickCount64;
+                    record.DetachedAtMs = (supersededSession != null && supersededSession.LastReceivedAtMs > 0)
+                        ? supersededSession.LastReceivedAtMs
+                        : activeNowMs;
+                    record.TokenExpiresAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + GracePeriodMs;
+                    record.Player.ConnectionState = PlayerConnectionState.Detached;
+
+                    BeginRebinding(record, session, packet.RequestId);
 
                     break;
 
@@ -293,9 +325,28 @@ public class SessionRegistry
                 case SessionRecordState.AwaitingAck:
                     if (!ReferenceEquals(record.NewSession, session))
                     {
-                        // 다른 신세션이 재바인딩을 진행 중
-                        reject = true;
-                        reason = ReconnectFailureReason.SessionActive;
+                        // 재접속 진행 중 신세션이 하프오픈으로 끊겨 클라가 새 소켓으로 재시도한 경우:
+                        // 토큰 유효기간 내라면 이전 재접속 세션을 즉시 인계받는다 (기존 DetachedAtMs 유지)
+                        if (DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() > record.TokenExpiresAtMs)
+                        {
+                            reject = true;
+                            reason = ReconnectFailureReason.Expired;
+                            expireAndCleanup = true;
+
+                            break;
+                        }
+
+                        supersededSession = record.NewSession ?? record.Session;
+
+                        if (supersededSession != null)
+                        {
+                            supersededSession.Superseded = true;
+                        }
+
+                        record.Player.ConnectionState = PlayerConnectionState.Detached;
+                        record.SnapshotPayload = null;
+
+                        BeginRebinding(record, session, packet.RequestId);
 
                         break;
                     }
@@ -305,6 +356,7 @@ public class SessionRegistry
                     if (record.State == SessionRecordState.Rebinding)
                     {
                         // 재바인딩 작업 실행 전: 결과와 스냅샷이 곧 전송되므로 응답 없이 대기한다
+                        skipRebind = true;
                         break;
                     }
 
@@ -329,29 +381,19 @@ public class SessionRegistry
                     }
 
                     // Detached → Rebinding 전이 (1회 보장)
-                    record.State = SessionRecordState.Rebinding;
-                    record.LastReconnectRequestId = packet.RequestId;
-                    record.NewSession = session;
-                    record.Session = session;
-                    record.Room = record.Player.Room;
-
-                    // 신세션의 Hello로 생성했던 미사용 레코드가 있으면 무효화한다 (이 세션은 구 레코드로 재바인딩됨)
-                    SessionRecord? ownRecord = session.BoundRecord;
-
-                    if (ownRecord != null && !ReferenceEquals(ownRecord, record))
-                    {
-                        ExpireRecord(ownRecord);
-                    }
-
-                    // 재바인딩 작업 전 세대를 레코드 세대와 맞춘다 (Rebinding 중 종료 이벤트의 세대 펜싱 성립)
-                    session.BindingGeneration = record.BindingGeneration;
-                    session.BoundRecord = record;
-
-                    // 재바인딩 완료 전 임시 Player의 유령 참가를 막는다 (유지보수 패킷 외 전부 폐기)
-                    session.Phase = SessionPhase.Rebinding;
+                    BeginRebinding(record, session, packet.RequestId);
 
                     break;
             }
+        }
+
+        if (supersededSession != null)
+        {
+            // 인계된 구세션은 하트비트 감시에서 즉시 제외하고 닫아 잔류 소켓을 회수한다
+            _sessions.TryRemove(supersededSession.SessionID, out _);
+            _ = SendObserver.CloseSessionAsync(supersededSession);
+
+            Console.WriteLine($"[SessionRegistry] session superseded by reconnect: old={supersededSession.SessionID}, new={session.SessionID}, player={record.Player.PlayerId}");
         }
 
         if (reject)
@@ -364,6 +406,8 @@ public class SessionRegistry
             SendReconnectReject(session, reason);
             return;
         }
+
+        if (skipRebind) return;
 
         if (resendResult)
         {
@@ -587,6 +631,31 @@ public class SessionRegistry
         record.TokenExpiresAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + GracePeriodMs;
     }
 
+    // Rebinding 전이 공통 처리 (반드시 record.Lock 보유 중 호출)
+    private void BeginRebinding(SessionRecord record, Session session, long requestId)
+    {
+        record.State = SessionRecordState.Rebinding;
+        record.LastReconnectRequestId = requestId;
+        record.NewSession = session;
+        record.Session = session;
+        record.Room = record.Player.Room;
+
+        // 신세션의 Hello로 생성했던 미사용 레코드가 있으면 무효화한다 (이 세션은 구 레코드로 재바인딩됨)
+        SessionRecord? ownRecord = session.BoundRecord;
+
+        if (ownRecord != null && !ReferenceEquals(ownRecord, record))
+        {
+            ExpireRecord(ownRecord);
+        }
+
+        // 재바인딩 작업 전 세대를 레코드 세대와 맞춘다 (Rebinding 중 종료 이벤트의 세대 펜싱 성립)
+        session.BindingGeneration = record.BindingGeneration;
+        session.BoundRecord = record;
+
+        // 재바인딩 완료 전 임시 Player의 유령 참가를 막는다 (유지보수 패킷 외 전부 폐기)
+        session.Phase = SessionPhase.Rebinding;
+    }
+
     // 재바인딩 작업: 반드시 Room 소유 샤드 작업 안에서 일관 시점에 처리한다
     private void PushRebindJob(SessionRecord record, Session newSession)
     {
@@ -675,6 +744,14 @@ public class SessionRegistry
 
             lock (record.Lock)
             {
+                // 직렬화 도중 다른 신세션에 인계됐거나 끊겼으면 stale payload 저장/전송을 중단한다
+                if (record.State != SessionRecordState.Syncing
+                    || !ReferenceEquals(record.Session, newSession)
+                    || record.BindingGeneration != generation)
+                {
+                    return;
+                }
+
                 record.SnapshotPayload = payload;
             }
 
