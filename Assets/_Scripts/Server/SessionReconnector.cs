@@ -33,9 +33,10 @@ namespace Server
         /// <summary>재접속 시도 1건의 결과</summary>
         private enum ReconnectAttemptOutcome
         {
-            Accepted,  // 재접속 수락 - 스냅샷 조립/적용 대기로 전환한다
-            Rejected,  // 거절 - InvalidToken/Expired/SessionActive 등: 재접속을 포기하고 신규 접속 플로우로 진행
-            Timeout,   // 응답 없음/접속 실패 - 소켓은 시도 진입부에서 정리됐다. 간격 후 재시도
+            Accepted,          // 재접속 수락 - 스냅샷 조립/적용 대기로 전환한다
+            Rejected,          // 영구 거절 - InvalidToken/Expired 등: 재접속을 포기하고 신규 접속 플로우로 진행
+            RetryableRejected, // 일시 거절 - SessionActive/ServerBusy: 소켓을 닫고 기한 내 간격 후 재시도
+            Timeout,           // 응답 없음/접속 실패 - 소켓은 시도 진입부에서 정리됐다. 간격 후 재시도
         }
 
         // === 세션 티켓 상태 (S_SessionTicket 수신 시 저장) ===
@@ -239,6 +240,13 @@ namespace Server
                             break;
                         }
 
+                        if (outcome == ReconnectAttemptOutcome.RetryableRejected)
+                        {
+                            ServerManager.Instance.TeardownConnection();
+                            await UniTask.Delay(AttemptIntervalMs, DelayType.UnscaledDeltaTime);
+                            continue;
+                        }
+
                         // 응답 없음/접속 실패 - 소켓 정리는 시도 진입부에서 완료됐다. 간격 후 재시도
                         await UniTask.Delay(AttemptIntervalMs, DelayType.UnscaledDeltaTime);
                     }
@@ -332,6 +340,12 @@ namespace Server
                     {
                         _acceptedReconnectResult = result;
                         return ReconnectAttemptOutcome.Accepted;
+                    }
+
+                    if (result.FailureReason is ReconnectFailureReason.SessionActive or ReconnectFailureReason.ServerBusy)
+                    {
+                        Debug.LogWarning($"[Session] 재접속 일시 거절 - 사유 {result.FailureReason}, 간격 후 재시도");
+                        return ReconnectAttemptOutcome.RetryableRejected;
                     }
 
                     Debug.LogWarning($"[Session] 재접속 거절 - 사유 {result.FailureReason}");
