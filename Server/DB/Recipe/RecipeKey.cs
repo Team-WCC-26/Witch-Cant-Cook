@@ -8,7 +8,7 @@ public readonly struct RecipeKey : IEquatable<RecipeKey>
 
     public RecipeKey(IEnumerable<IngredientStatePair> ingredients)
     {
-        Ingredients = ingredients.Order().ToArray();
+        Ingredients = ingredients.OrderBy(static x => x).ToArray();
     }
 
     public RecipeKey(Ingredient a, Ingredient b)

@@ -1,19 +1,19 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net9.0</TargetFramework>
+    <TargetFrameworks>netstandard2.1;net9.0</TargetFrameworks>
+    <OutputType Condition="'$(TargetFramework)' == 'net9.0'">Exe</OutputType>
+    <OutputType Condition="'$(TargetFramework)' != 'net9.0'">Library</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>preview</LangVersion>
-    <!-- 서버 GC 활성화 -->
-    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <!-- 서버 GC 활성화 (standalone net9.0 실행 전용) -->
+    <ServerGarbageCollection Condition="'$(TargetFramework)' == 'net9.0'">true</ServerGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>
-	<PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-	<ProjectReference Include="../Protocol/Protocol.csproj" />
-    <PackageReference Include="SuperSocket" Version="2.0.2" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <ProjectReference Include="../Protocol/Protocol.csproj" />
   </ItemGroup>
 
 </Project>

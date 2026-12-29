@@ -1,5 +1,7 @@
 ﻿using System.Diagnostics;
 
+namespace Server;
+
 public static class TimeUtil
 {
     private static readonly Stopwatch _sw = Stopwatch.StartNew();

@@ -1,5 +1,4 @@
 using Protocol;
-using SuperSocket.Server.Abstractions.Session;
 using System.Numerics;
 
 namespace Server;
@@ -17,8 +16,8 @@ public enum PlayerConnectionState
 
 public class Player : Entity
 {
-    public string PlayerId { get; set; }
-    public IAppSession Session { get; set; }
+    public string PlayerId { get; set; } = string.Empty;
+    public Session Session { get; set; } = null!;
     public float LastPingTime { get; set; }
     public float Ping
     {
@@ -166,7 +165,7 @@ public class Player : Entity
         lock (_batchLock)
         {
             // 전송 실패/오버플로 이후에는 ResetBatches 전까지 어떤 패킷도 보내지 않는다
-            if (_sendAborted) return ValueTask.CompletedTask;
+            if (_sendAborted) return default;
 
             switch (ConnectionState)
             {
@@ -177,11 +176,11 @@ public class Player : Entity
                 case PlayerConnectionState.AwaitingAck:
                     // 스냅샷 ACK 전 패킷은 pending 배치에 보관했다가 ACK 후 일괄 전송한다
                     _pendingBatch.Add(packet);
-                    return ValueTask.CompletedTask;
+                    return default;
 
                 default:
                     // 연결 끊김 등: 전송 대상이 아니므로 폐기한다
-                    return ValueTask.CompletedTask;
+                    return default;
             }
         }
 
@@ -192,7 +191,7 @@ public class Player : Entity
     // 전송 결과를 내부에서 관찰하므로 호출부는 반환값을 기다리지 않아도 된다
     public ValueTask SendControl(ReadOnlyMemory<byte> packet)
     {
-        IAppSession session = Session;
+        Session session = Session;
 
         try
         {
@@ -203,13 +202,13 @@ public class Player : Entity
             SendObserver.ReportFailure(ex, session);
         }
 
-        return ValueTask.CompletedTask;
+        return default;
     }
 
     // 전송 결과를 관찰하는 일반 전송 (호출부가 반환값을 무시하는 경로용)
     public void SendObserved(ReadOnlyMemory<byte> packet)
     {
-        IAppSession session = Session;
+        Session session = Session;
 
         try
         {
@@ -497,7 +496,7 @@ public class Player : Entity
     // 배치 버퍼 전송: 결과를 동기/비동기 어느 쪽으로 받든 정확히 한 번 완료/실패 처리로 보낸다
     private void SendBatch(PacketBatch batch, ReadOnlyMemory<byte> sendBuffer, int generation)
     {
-        IAppSession session = Session;
+        Session session = Session;
         ValueTask sendTask;
 
         try
@@ -522,7 +521,7 @@ public class Player : Entity
     }
 
     // 비동기 배치 전송 관찰: 예외를 삼키지 않고 로그/종료로 처리하며 재시도 루프는 두지 않는다
-    private async Task ObserveBatchSendAsync(ValueTask sendTask, IAppSession session, PacketBatch batch, int generation)
+    private async Task ObserveBatchSendAsync(ValueTask sendTask, Session session, PacketBatch batch, int generation)
     {
         bool success;
 

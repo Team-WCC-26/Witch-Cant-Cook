@@ -1,4 +1,4 @@
-﻿using Protocol;
+﻿using System;
 using Server;
 using TMPro;
 using UnityEngine;
@@ -20,6 +20,8 @@ public class LobbyCreator : MonoBehaviour
     [Header("Button")]
     [SerializeField] private Button _confirmButton;
 
+    private bool _isCreating;
+
     private void OnEnable()
     {
         Init();
@@ -32,6 +34,7 @@ public class LobbyCreator : MonoBehaviour
     {
         _passwordInput.onValueChanged.RemoveListener(CheckPassword);
         _confirmButton.onClick.RemoveListener(CreateLobby);
+        _isCreating = false;
     }
 
     public void Init()
@@ -39,6 +42,8 @@ public class LobbyCreator : MonoBehaviour
         _nameInput.text = "";
         _passwordInput.text = "";
         _icon.sprite = _publicSprite;
+        _isCreating = false;
+        if (_confirmButton != null) _confirmButton.interactable = true;
     }
 
     public void CheckPassword(string value)
@@ -48,20 +53,34 @@ public class LobbyCreator : MonoBehaviour
 
     public async void CreateLobby()
     {
-        CreateRoomPacket packet = new()
-        {
-            RoomName = _nameInput.text,
-            RoomPassword = _passwordInput.text,
-        };
+        if (_isCreating) return;
+        _isCreating = true;
+
+        if (_confirmButton != null) _confirmButton.interactable = false;
 
         try
         {
-            await ServerManager.Instance.SendData(PacketSerializer.Serialize(packet));
-            if (this != null) gameObject.SetActive(false);
+            bool started = await ServerManager.Instance.StartHostingAsync(
+                _nameInput.text,
+                _passwordInput.text);
+
+            if (started && this != null)
+            {
+                gameObject.SetActive(false);
+            }
         }
-        catch (System.Exception exception)
+        catch (Exception exception)
         {
             Debug.LogException(exception, this);
+        }
+        finally
+        {
+            _isCreating = false;
+
+            if (this != null && _confirmButton != null)
+            {
+                _confirmButton.interactable = true;
+            }
         }
     }
 }

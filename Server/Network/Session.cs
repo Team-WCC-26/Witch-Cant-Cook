@@ -1,7 +1,4 @@
 using Protocol;
-using SuperSocket;
-using SuperSocket.Connection;
-using SuperSocket.Server;
 
 namespace Server;
 
@@ -15,11 +12,15 @@ public enum SessionPhase
     Live,        // Hello 협상 완료 또는 Hello 미사용(기존 동작) 세션
 }
 
-public class Session : AppSession
+public class Session
 {
+    public string SessionID => Connection.ConnectionId;
+    public ITransportConnection Connection { get; }
+    public bool IsClosed => Volatile.Read(ref _closed) != 0 || Connection.IsClosed;
+
     public Player Player { get; set; } = new();
 
-    // 마지막 패킷 수신 시각 (모노토닉, Environment.TickCount64)
+    // 마지막 패킷 수신 시각 (모노토닉, TimeUtil.NowMs)
     public long LastReceivedAtMs { get; set; }
 
     // 마지막 하트비트 프로브 전송 시각 (모노토닉)
@@ -40,27 +41,55 @@ public class Session : AppSession
     // 이 세션이 바인딩된 세션 레코드 (Hello로 생성되거나 재접속으로 교체된다)
     public SessionRecord? BoundRecord { get; set; }
 
-    protected override ValueTask OnSessionConnectedAsync()
+    private SessionRegistry? _sessionRegistry;
+    private int _closed;
+
+    public Session(ITransportConnection connection)
+    {
+        Connection = connection ?? throw new ArgumentNullException(nameof(connection));
+    }
+
+    // 전송 계층 연결 수립 시 호출 (ServerHost가 OnConnected에서 호출)
+    public void OnConnected(SessionRegistry? sessionRegistry = null)
     {
         Player.PlayerId = SessionID;
         Player.Session = this;
 
-        // 하트비트 타임아웃 감시 대상에 등록한다 (레코드 유무와 무관)
-        ServerContext.Instance.SessionRegistry.OnConnected(this);
+        // 종료 시점에 정적 ServerContext.Instance를 재참조해 종료된 컨텍스트를 부활시키지 않도록 레지스트리를 캡처한다
+        _sessionRegistry = sessionRegistry ?? ServerContext.Instance.SessionRegistry;
 
-        return base.OnSessionConnectedAsync();
+        // 하트비트 타임아웃 감시 대상에 등록한다 (레코드 유무와 무관)
+        _sessionRegistry.OnConnected(this);
     }
 
-    protected override async ValueTask OnSessionClosedAsync(CloseEventArgs e)
+    // 전송 계층 연결 종료 시 호출 (ServerHost가 OnDisconnected에서 호출, 1회 보장)
+    public async ValueTask OnClosedAsync(TransportCloseReason reason)
     {
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
+
         // 지연 시뮬 큐를 먼저 정리해 종료 세션에 오래된 패킷이 유출되지 않게 한다
-        await LatencySimulator.RemoveAsync(SessionID, this);
+        await LatencySimulator.RemoveAsync(SessionID, this).ConfigureAwait(false);
 
-        // 즉시 Player/Room을 정리하지 않고 레지스트리에 위임한다
+        // 즉시 Player/Room을 정리하지 않고 캡처된 레지스트리에 위임한다
         // (유예 시간 동안 Player/Room 상태를 보존하며, 만료 후 최종 정리 작업으로 제거된다)
-        ServerContext.Instance.SessionRegistry.OnClosed(this);
+        _sessionRegistry?.OnClosed(this);
+    }
 
-        await base.OnSessionClosedAsync(e);
+    public ValueTask SendAsync(
+        ReadOnlyMemory<byte> payload,
+        TransportSendMode mode = TransportSendMode.ReliableNoNagle,
+        CancellationToken cancellationToken = default)
+    {
+        if (IsClosed) return default;
+
+        return Connection.SendAsync(payload, mode, cancellationToken);
+    }
+
+    public ValueTask CloseAsync(
+        TransportCloseReason reason = TransportCloseReason.LocalClosing,
+        string? debugMessage = null)
+    {
+        return Connection.CloseAsync(reason, debugMessage);
     }
 
     // Dispatch 허용 여부 게이팅 (협상 단계/폐기 여부/플레이어 연결 상태 기반)

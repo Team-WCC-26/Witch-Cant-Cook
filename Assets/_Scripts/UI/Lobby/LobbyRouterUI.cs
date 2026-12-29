@@ -1,13 +1,16 @@
-using MemoryPack;
 using System;
 using System.Collections.Generic;
-using UI.Slot;
+using System.Globalization;
+using Cysharp.Threading.Tasks;
+using MemoryPack;
 using Protocol;
 using Server;
-using UnityEngine;
 using TMPro;
-using UnityEngine.UI;
+using UI.Slot;
+using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.UI;
+using Wcc.P2P;
 
 public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
 {
@@ -21,11 +24,15 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
     [SerializeField] private Button _refreshButton;
     [SerializeField] private PasswordInput _passwordInput;
     [SerializeField] private GameObject _emptyState;
+
     private ServerManager registeredServer;
+    private readonly Dictionary<string, ulong> _steamLobbyIdBySlotKey = new();
 
     private PacketId _getRoomID => PacketId.S_GetRoom;
     private PacketId _joinRoomID => PacketId.S_JoinRoom;
     private float _lastRefreshTime = float.NegativeInfinity;
+    private bool _isRefreshing;
+    private bool _isJoining;
 
     private void OnEnable()
     {
@@ -35,8 +42,26 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
             registeredServer.RegisterHandler(_getRoomID, InitLobby);
             registeredServer.RegisterHandler(_joinRoomID, JoinRoom);
         }
+
         _refreshButton.onClick.AddListener(RefreshLobby);
         if (_passwordInput != null) _passwordInput.OnButtonClicked += SendJoinRoomPacket;
+
+        if (registeredServer != null && registeredServer.TransportMode == NetworkTransportMode.SteamP2P)
+        {
+            // SteamLobbyManager가 콜백을 즉시 등록할 수 있도록 SteamBootstrap을 먼저 초기화한다
+            SteamBootstrap.EnsureInitialized();
+            SteamLobbyManager lobbyManager = SteamLobbyManager.EnsureCreated();
+            lobbyManager.EnsureCallbacksRegistered();
+            lobbyManager.OnInviteLobbyJoinRequested += HandleInviteLobbyJoinRequested;
+
+            if (lobbyManager.TryConsumePendingLaunchLobbyId(out ulong pendingLobbyId))
+            {
+                JoinInvitedSteamLobbyAsync(pendingLobbyId).Forget();
+                return;
+            }
+        }
+
+        RefreshLobbyInternal(force: true);
     }
 
     private void OnDisable()
@@ -46,26 +71,160 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
             registeredServer.UnRegisterHandler(_getRoomID);
             registeredServer.UnRegisterHandler(_joinRoomID);
         }
+
         registeredServer = null;
         _refreshButton.onClick.RemoveListener(RefreshLobby);
         if (_passwordInput != null) _passwordInput.OnButtonClicked -= SendJoinRoomPacket;
+
+        if (SteamLobbyManager.Instance != null)
+        {
+            SteamLobbyManager.Instance.OnInviteLobbyJoinRequested -= HandleInviteLobbyJoinRequested;
+        }
     }
 
     public void ReturnToTitle()
     {
+        ServerManager.Instance?.StopSessionAndHost();
         SceneManager.LoadScene("TitleScene");
+    }
+
+    /// <summary>
+    /// Steam 친구 초대 오버레이를 연다 (SteamP2P 모드에서 활성 로비가 있을 때 동작).
+    /// </summary>
+    public void OpenSteamInviteOverlay()
+    {
+        SteamLobbyManager.Instance?.OpenInviteOverlay();
     }
 
     public void RefreshLobby()
     {
-        var curTime = Time.realtimeSinceStartup;
+        RefreshLobbyInternal(force: false);
+    }
 
-        if (curTime - _lastRefreshTime < _refreshDelay) return;
+    private void RefreshLobbyInternal(bool force)
+    {
+        ServerManager server = ServerManager.Instance;
+        if (server == null) return;
+
+        float curTime = Time.realtimeSinceStartup;
+        // LocalDevTcp 개발 테스트 시에는 5초 쿨다운으로 새로고침 클릭이 무시되지 않도록 0.5초로 단축한다
+        float effectiveDelay = server.TransportMode == NetworkTransportMode.LocalDevTcp ? 0.5f : _refreshDelay;
+
+        if (!force && curTime - _lastRefreshTime < effectiveDelay) return;
+        if (_isRefreshing) return;
 
         _lastRefreshTime = curTime;
 
-        GetRoomPacket packet = new();
-        _ = ServerManager.Instance.SendData(PacketSerializer.Serialize(packet));
+        Debug.Log($"[LobbyRouterUI] 방 목록 새로고침 (mode={server.TransportMode}, localTarget={server.LocalTcpHost}:{server.LocalTcpPort})");
+
+        if (server.TransportMode == NetworkTransportMode.SteamP2P)
+        {
+            RefreshSteamLobbiesAsync().Forget();
+        }
+        else
+        {
+            RefreshLocalDevHostAsync().Forget();
+        }
+    }
+
+    private async UniTaskVoid RefreshSteamLobbiesAsync()
+    {
+        _isRefreshing = true;
+
+        try
+        {
+            SteamBootstrap.EnsureInitialized();
+            SteamLobbyManager lobbyManager = SteamLobbyManager.EnsureCreated();
+            List<SteamLobbyInfo> lobbies = await lobbyManager.RequestLobbyListAsync();
+
+            if (this == null || !isActiveAndEnabled) return;
+
+            _steamLobbyIdBySlotKey.Clear();
+            List<LobbySlotData> slotDatas = new(lobbies.Count);
+
+            for (int i = 0; i < lobbies.Count; i++)
+            {
+                SteamLobbyInfo info = lobbies[i];
+                string slotKey = info.LobbyId.ToString(CultureInfo.InvariantCulture);
+                _steamLobbyIdBySlotKey[slotKey] = info.LobbyId;
+
+                string displayName = string.IsNullOrWhiteSpace(info.RoomName) ? "Host Room" : info.RoomName;
+                displayName = $"{displayName} ({info.MemberCount}/{info.MaxMembers})";
+
+                slotDatas.Add(new LobbySlotData
+                {
+                    RoomData = new RoomData
+                    {
+                        Id = slotKey,
+                        Name = displayName,
+                        BIsPrivate = info.HasPassword,
+                    },
+                    Sprite = _privateSprite,
+                });
+            }
+
+            SetData(slotDatas);
+
+            Debug.Log($"[LobbyRouterUI] Steam 로비 조회 완료: {slotDatas.Count}개");
+            if (slotDatas.Count == 0)
+            {
+                Debug.Log("[LobbyRouterUI] 참고: 1PC 동일 Steam 계정에서는 자신이 만든 Steam 로비가 목록에 표시되지 않습니다. 1PC 테스트는 Tools > WCC > Transport Mode > LocalDevTcp를 사용하세요.");
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[LobbyRouterUI] Steam 로비 목록 조회 실패: {ex.Message}");
+            if (this != null && isActiveAndEnabled)
+            {
+                SetData(Array.Empty<LobbySlotData>());
+            }
+        }
+        finally
+        {
+            _isRefreshing = false;
+        }
+    }
+
+    private async UniTaskVoid RefreshLocalDevHostAsync()
+    {
+        _isRefreshing = true;
+
+        try
+        {
+            ServerManager server = ServerManager.Instance;
+            if (server == null) return;
+
+            if (server.IsHosting)
+            {
+                SetData(Array.Empty<LobbySlotData>());
+                return;
+            }
+
+            bool connected = await server.ConnectLocalHostForLobbyQueryAsync();
+
+            if (this == null || !isActiveAndEnabled) return;
+
+            if (!connected)
+            {
+                SetData(Array.Empty<LobbySlotData>());
+                return;
+            }
+
+            GetRoomPacket packet = new();
+            await server.SendData(PacketSerializer.Serialize(packet));
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[LobbyRouterUI] 로컬 개발 호스트 조회 실패: {ex.Message}");
+            if (this != null && isActiveAndEnabled)
+            {
+                SetData(Array.Empty<LobbySlotData>());
+            }
+        }
+        finally
+        {
+            _isRefreshing = false;
+        }
     }
 
     public void InitLobby(ReadOnlyMemory<byte> data)
@@ -78,12 +237,13 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
             LobbySlotData slotData = new()
             {
                 RoomData = roomData,
-                Sprite = _privateSprite
+                Sprite = _privateSprite,
             };
 
             slotDatas.Add(slotData);
         }
 
+        Debug.Log($"[LobbyRouterUI] S_GetRoom 수신: {slotDatas.Count}개 방");
         SetData(slotDatas);
     }
 
@@ -107,20 +267,177 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
 
     private void SendJoinRoomPacket(string id, string password = "")
     {
-        JoinRoomPacket packet = new()
-        {
-            RoomId = id,
-            RoomPassword = password
-        };
+        ServerManager server = ServerManager.Instance;
+        if (server == null || _isJoining) return;
 
-        _ = ServerManager.Instance.SendData(PacketSerializer.Serialize(packet));
+        if (server.TransportMode == NetworkTransportMode.SteamP2P)
+        {
+            if (_steamLobbyIdBySlotKey.TryGetValue(id, out ulong lobbyId) ||
+                ulong.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out lobbyId))
+            {
+                JoinSteamLobbyByIdAsync(lobbyId, password).Forget();
+                return;
+            }
+
+            Debug.LogWarning($"[LobbyRouterUI] 유효하지 않은 Steam 로비 키: {id}");
+            return;
+        }
+
+        JoinLocalDevRoomAsync(id, password).Forget();
+    }
+
+    /// <summary>
+    /// 친구 초대(+connect_lobby / GameLobbyJoinRequested_t) 진입 처리:
+    /// - PendingLaunchLobbyId를 즉시 소비해 재진입 루프를 방지한다.
+    /// - 비밀번호 방이면 PasswordInput 모달을 열어 사용자 입력을 받는다.
+    /// - 참가 실패 시 로비 목록을 갱신해 빈 화면에 머물지 않도록 한다.
+    /// </summary>
+    private async UniTaskVoid JoinInvitedSteamLobbyAsync(ulong lobbyId)
+    {
+        if (_isJoining) return;
+        _isJoining = true;
+
+        SteamLobbyManager.Instance?.ClearPendingLaunchLobbyId();
+
+        bool shouldRefreshFallback = false;
+
+        try
+        {
+            var outcome = await ServerManager.Instance.JoinSteamLobbyWithResultAsync(
+                lobbyId,
+                string.Empty,
+                promptIfPasswordRequired: true);
+
+            if (this == null || !isActiveAndEnabled) return;
+
+            if (outcome.Result == SteamJoinResult.PasswordRequired && outcome.LobbyInfo != null)
+            {
+                string slotKey = lobbyId.ToString(CultureInfo.InvariantCulture);
+                _steamLobbyIdBySlotKey[slotKey] = lobbyId;
+                shouldRefreshFallback = true;
+
+                if (_passwordInput != null)
+                {
+                    string displayName = string.IsNullOrWhiteSpace(outcome.LobbyInfo.RoomName)
+                        ? "Host Room"
+                        : outcome.LobbyInfo.RoomName;
+                    _passwordInput.InitInfo(displayName, slotKey);
+                }
+                else
+                {
+                    Debug.LogWarning("[LobbyRouterUI] 비밀번호가 필요한 초대 로비이지만 PasswordInput UI가 없습니다.");
+                }
+            }
+            else if (outcome.Result == SteamJoinResult.Failed)
+            {
+                shouldRefreshFallback = true;
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[LobbyRouterUI] 초대 Steam 로비 참가 예외: {ex.Message}");
+            shouldRefreshFallback = true;
+        }
+        finally
+        {
+            _isJoining = false;
+        }
+
+        if (shouldRefreshFallback && this != null && isActiveAndEnabled)
+        {
+            RefreshLobbyInternal(force: true);
+        }
+    }
+
+    private async UniTaskVoid JoinSteamLobbyByIdAsync(ulong lobbyId, string password)
+    {
+        if (_isJoining) return;
+        _isJoining = true;
+
+        try
+        {
+            await ServerManager.Instance.JoinSteamLobbyAsync(lobbyId, password ?? string.Empty);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[LobbyRouterUI] Steam 로비 참가 예외: {ex.Message}");
+        }
+        finally
+        {
+            _isJoining = false;
+        }
+    }
+
+    private async UniTaskVoid JoinLocalDevRoomAsync(string roomId, string password)
+    {
+        if (_isJoining) return;
+        _isJoining = true;
+
+        try
+        {
+            ServerManager server = ServerManager.Instance;
+            if (server == null) return;
+
+            if (server.IsConnected)
+            {
+                JoinRoomPacket packet = new()
+                {
+                    RoomId = roomId ?? string.Empty,
+                    RoomPassword = password ?? string.Empty,
+                };
+                await server.SendData(PacketSerializer.Serialize(packet));
+            }
+            else
+            {
+                await server.JoinLocalHostAsync(
+                    server.LocalTcpHost,
+                    server.LocalTcpPort,
+                    roomId ?? string.Empty,
+                    password ?? string.Empty);
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[LobbyRouterUI] 로컬 호스트 방 참가 예외: {ex.Message}");
+        }
+        finally
+        {
+            _isJoining = false;
+        }
+    }
+
+    private void HandleInviteLobbyJoinRequested(ulong lobbyId)
+    {
+        if (this == null || !isActiveAndEnabled) return;
+
+        // 이미 수락된 초대가 PendingLaunchLobbyId에 남아 재진입 시 반복되지 않도록 즉시 소비한다
+        SteamLobbyManager.Instance?.ClearPendingLaunchLobbyId();
+        JoinInvitedSteamLobbyAsync(lobbyId).Forget();
     }
 
     private void JoinRoom(ReadOnlyMemory<byte> data)
     {
         var packet = MemoryPackSerializer.Deserialize<JoinRoomPacket>(data.Span);
 
-        if (packet.RoomId == "N" || packet.RoomId == "F") return;
+        if (packet.RoomId == "N" || packet.RoomId == "F")
+        {
+            Debug.LogWarning($"[LobbyRouterUI] 방 참가 거절 (code={packet.RoomId})");
+
+            // SteamP2P 게스트가 비밀번호 불일치/만원 등으로 거절되면 연결/로비를 정리해 재시도 가능 상태로 되돌린다
+            ServerManager server = ServerManager.Instance;
+            if (server != null && server.TransportMode == NetworkTransportMode.SteamP2P && !server.IsHosting)
+            {
+                server.StopSessionAndHost();
+            }
+
+            return;
+        }
+
+        if (ServerManager.Instance != null)
+        {
+            ServerManager.Instance.IsEnterRoom = true;
+        }
+
         StageSelectionSession.Instance.OnRoomJoined();
 
         //_chat.gameObject.SetActive(true);

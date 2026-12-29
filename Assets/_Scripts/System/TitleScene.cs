@@ -1,4 +1,5 @@
 using Cysharp.Threading.Tasks;
+using Server;
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -7,6 +8,7 @@ using TMPro;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
+using Wcc.P2P;
 
 public class TitleScene : MonoBehaviour
 {
@@ -45,7 +47,15 @@ public class TitleScene : MonoBehaviour
 
     private void OnEnable() => Application.logMessageReceived += OnLogMessage;
 
-    private void OnDisable() => Application.logMessageReceived -= OnLogMessage;
+    private void OnDisable()
+    {
+        Application.logMessageReceived -= OnLogMessage;
+
+        if (SteamLobbyManager.Instance != null)
+        {
+            SteamLobbyManager.Instance.OnInviteLobbyJoinRequested -= HandleInviteOnTitle;
+        }
+    }
 
     void Start()
     {
@@ -63,6 +73,36 @@ public class TitleScene : MonoBehaviour
         PrepareLoadingText();
         BTN_start.onClick.AddListener(OnClickStartBTN);
         loadingPanel.SetActive(false);
+
+        InitializeP2POnTitle();
+    }
+
+    private void InitializeP2POnTitle()
+    {
+        ServerManager server = ServerManager.Instance;
+        if (server == null || server.TransportMode != NetworkTransportMode.SteamP2P) return;
+
+        // SteamP2P 모드에서는 타이틀에서 SteamAPI 및 친구 초대(+connect_lobby / GameLobbyJoinRequested_t) 리스너를 사전 초기화한다
+        SteamBootstrap.EnsureInitialized();
+        SteamLobbyManager lobbyManager = SteamLobbyManager.EnsureCreated();
+        lobbyManager.EnsureCallbacksRegistered();
+
+        lobbyManager.OnInviteLobbyJoinRequested -= HandleInviteOnTitle;
+        lobbyManager.OnInviteLobbyJoinRequested += HandleInviteOnTitle;
+
+        if (lobbyManager.PendingLaunchLobbyId != 0)
+        {
+            Debug.Log($"[TitleScene] +connect_lobby({lobbyManager.PendingLaunchLobbyId}) 감지 - 자동 진입을 시작합니다.");
+            OnClickStartBTN();
+        }
+    }
+
+    private void HandleInviteOnTitle(ulong lobbyId)
+    {
+        if (this == null || !isActiveAndEnabled) return;
+
+        Debug.Log($"[TitleScene] 타이틀 화면에서 Steam 친구 초대({lobbyId}) 수신 - 메인 씬 진입을 시작합니다.");
+        OnClickStartBTN();
     }
 
     public void QuitGame()
