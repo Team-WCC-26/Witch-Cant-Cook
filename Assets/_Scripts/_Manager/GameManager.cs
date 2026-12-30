@@ -2,6 +2,7 @@ using Cysharp.Threading.Tasks;
 using Server;
 using System.Collections.Generic;
 using UnityEngine;
+using Wcc.P2P;
 
 public class GameManager : Singleton<GameManager>
 {
@@ -30,7 +31,7 @@ public class GameManager : Singleton<GameManager>
     #region Main Methods
     public void StartGame()
     {
-        // TODO : °ÔÀÓ ½ÃÀÛ ¹öÆ°½Ã È£Ãâ
+        // TODO : ê²Œì„ ì‹œì‘ ë²„íŠ¼ì‹œ í˜¸ì¶œ
 
     }
 
@@ -49,12 +50,13 @@ public class GameManager : Singleton<GameManager>
     #region Sub Methods
     private void InitBaseManagers()
     {
-        // ¾ÆÁ÷ ´Ù Ãß°¡ÇÑ °Í ¾Æ´Ô
+        // ì•„ì§ ë‹¤ ì¶”ê°€í•œ ê²ƒ ì•„ë‹˜
         InitManager<ServerManager>();
         InitManager<DataManager>();
         InitManager<ResourceManager>();
         InitManager<ObjectPoolManager>();
         InitManager<UIManager>();
+        InitManager<SteamCloudSaveManager>();
         //InitManager<StageManager>();
 
     }
