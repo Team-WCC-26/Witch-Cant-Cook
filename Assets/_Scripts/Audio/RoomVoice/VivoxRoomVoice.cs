@@ -1,0 +1,142 @@
+using System;
+using System.Text;
+using Unity.Services.Authentication;
+using Unity.Services.Core;
+using Unity.Services.Vivox;
+using UnityEngine;
+
+internal sealed class VivoxRoomVoice
+{
+    #region State
+
+    // 75% of Vivox's [-50, 50] input control range. SDK default (0) is the midpoint.
+    private const int InputVolume = 25;
+    private const float RetryDelay = 5f;
+
+    private readonly Func<string> getRoomCode;
+    private IVivoxService service;
+    private string joinedRoom = "";
+    private string appliedRoom = "";
+    private string requestedRoom = "";
+    private float retryAt;
+    private bool reconciling;
+    private bool stopped;
+
+    internal VivoxRoomVoice(Func<string> getRoomCode) => this.getRoomCode = getRoomCode;
+
+    #endregion
+
+    #region Room Lifecycle
+
+    internal void Tick()
+    {
+        if (stopped) return;
+
+        string room = getRoomCode();
+        if (requestedRoom != room)
+        {
+            requestedRoom = room;
+            retryAt = 0;
+        }
+
+        if (reconciling || Time.unscaledTime < retryAt) return;
+        if (appliedRoom == room && joinedRoom == room) return;
+        Reconcile(room);
+    }
+
+    internal void Stop()
+    {
+        stopped = true;
+        if (!reconciling) Reconcile("");
+    }
+
+    private async void Reconcile(string room)
+    {
+        reconciling = true;
+        try
+        {
+            if (!string.IsNullOrEmpty(joinedRoom))
+            {
+                service.MuteInputDevice();
+                string oldChannel = GetChannelName(joinedRoom);
+                if (service.IsLoggedIn && service.ActiveChannels.ContainsKey(oldChannel))
+                    await service.LeaveChannelAsync(oldChannel);
+                joinedRoom = "";
+            }
+
+            appliedRoom = "";
+            if (string.IsNullOrEmpty(room) || !IsCurrentRoom(room)) return;
+
+            if (service == null)
+            {
+                await UnityServices.InitializeAsync();
+                if (!IsCurrentRoom(room)) return;
+                if (!AuthenticationService.Instance.IsSignedIn)
+                    await AuthenticationService.Instance.SignInAnonymouslyAsync();
+                if (!IsCurrentRoom(room)) return;
+
+                var vivox = VivoxService.Instance;
+                await vivox.InitializeAsync();
+                service = vivox;
+                service.ConnectionFailedToRecover += OnConnectionLost;
+                service.ChannelLeft += OnChannelLeft;
+            }
+
+            if (!IsCurrentRoom(room)) return;
+            if (!service.IsLoggedIn) await service.LoginAsync();
+            if (!IsCurrentRoom(room)) return;
+
+            service.MuteInputDevice();
+            service.SetInputDeviceVolume(InputVolume);
+            string channel = GetChannelName(room);
+            joinedRoom = room;
+            await service.JoinGroupChannelAsync(channel, ChatCapability.AudioOnly);
+            if (!IsCurrentRoom(room)) return;
+
+            service.UnmuteInputDevice();
+            appliedRoom = room;
+        }
+        catch (Exception exception)
+        {
+            retryAt = Time.unscaledTime + RetryDelay;
+            Debug.LogWarning($"Room voice connection failed: {exception.GetType().Name}");
+        }
+        finally
+        {
+            reconciling = false;
+            if (stopped && service != null)
+            {
+                service.ConnectionFailedToRecover -= OnConnectionLost;
+                service.ChannelLeft -= OnChannelLeft;
+                try
+                {
+                    service.MuteInputDevice();
+                    if (service.IsLoggedIn) await service.LogoutAsync();
+                }
+                catch (Exception exception)
+                {
+                    Debug.LogWarning($"Room voice cleanup failed: {exception.GetType().Name}");
+                }
+            }
+        }
+    }
+
+    private bool IsCurrentRoom(string room) => !stopped && getRoomCode() == room;
+
+    private void OnConnectionLost() => appliedRoom = "";
+
+    private void OnChannelLeft(string channel)
+    {
+        if (!string.IsNullOrEmpty(joinedRoom) && channel == GetChannelName(joinedRoom))
+            appliedRoom = "";
+    }
+
+    private static string GetChannelName(string room)
+    {
+        string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(room))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return $"witch-room-{encoded}";
+    }
+
+    #endregion
+}
