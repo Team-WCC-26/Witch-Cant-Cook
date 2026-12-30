@@ -30,6 +30,7 @@ public sealed class PlayerAppearanceCatalog : ScriptableObject
         return excludedMeshes.Contains(mesh);
     }
 
+    /// <summary>Applies an unclothed starting appearance with a player-specific skin color.</summary>
     public static void Apply(PlayerBrain player, string playerId)
     {
         if (string.IsNullOrEmpty(playerId)) return;
@@ -48,25 +49,20 @@ public sealed class PlayerAppearanceCatalog : ScriptableObject
             renderers.TryAdd(renderer.name.Split('_')[0], renderer);
 
         uint state = Hash(playerId);
-        bool useFullBody = (Next(ref state) & 1u) != 0;
-        foreach (Part part in catalog.parts)
+        Next(ref state); // Preserve the existing skin color sequence for each player ID.
+        Part body = FindPart("Body");
+        int allowedBodyCount = body != null ? catalog.GetAllowedCount(body) : 0;
+        if (allowedBodyCount == 0)
         {
-            int allowedCount = catalog.GetAllowedCount(part);
-            if (part.name == "Body" && allowedCount == 0)
-            {
-                Debug.LogError("Allow at least one Body item in Random exclusions.", player);
-                return;
-            }
-            if (part.name == "Full" && allowedCount == 0) useFullBody = false;
+            Debug.LogError("Allow at least one Body item in Random exclusions.", player);
+            return;
         }
         foreach (Part part in catalog.parts)
         {
-            bool enabled = (Next(ref state) & 1u) != 0;
+            Next(ref state);
             uint variantSeed = Next(ref state);
-            int allowedCount = catalog.GetAllowedCount(part);
             if (!renderers.TryGetValue(part.name, out SkinnedMeshRenderer renderer)) continue;
-            enabled = part.name == "Body" || (part.name == "Full" ? useFullBody : !useFullBody && enabled);
-            enabled &= allowedCount > 0;
+            bool enabled = part.name == "Body";
             renderer.gameObject.SetActive(enabled);
             if (!enabled)
             {
@@ -74,7 +70,7 @@ public sealed class PlayerAppearanceCatalog : ScriptableObject
                 continue;
             }
 
-            int allowedIndex = (int)(variantSeed % (uint)allowedCount);
+            int allowedIndex = (int)(variantSeed % (uint)allowedBodyCount);
             Variant variant = null;
             foreach (Variant candidate in part.variants)
             {
