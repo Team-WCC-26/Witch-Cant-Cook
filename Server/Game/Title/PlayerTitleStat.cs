@@ -17,7 +17,7 @@ public class PlayerTitleStat
     // 스테이지 시작 시 누적값을 초기화한다
     public void Reset()
     {
-        Array.Clear(_values);
+        Array.Clear(_values, 0, _values.Length);
     }
 
     // 스탯 누적 (0 이하/유한하지 않은 값은 무시한다)

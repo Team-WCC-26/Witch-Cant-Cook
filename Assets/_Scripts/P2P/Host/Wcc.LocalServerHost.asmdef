@@ -1,0 +1,26 @@
+{
+    "name": "Wcc.LocalServerHost",
+    "rootNamespace": "Wcc.P2P.Host",
+    "references": [
+        "Wcc.P2P.Contracts",
+        "com.rlabrecque.steamworks.net"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "Server.dll",
+        "Protocol.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.rlabrecque.steamworks.net",
+            "expression": "",
+            "define": "WCC_STEAMWORKS"
+        }
+    ],
+    "noEngineReferences": false
+}

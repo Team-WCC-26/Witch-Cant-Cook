@@ -1,139 +1,543 @@
-using System.Net.Sockets;
 using System;
-using UnityEngine;
-using Protocol;
-using Cysharp.Threading.Tasks;
 using System.Threading;
+using Cysharp.Threading.Tasks;
+using Protocol;
+using UnityEngine;
+using Wcc.P2P;
 
-// Á÷Á¢ ¾À¿¡ ¹èÄ¡ÇÏÁö ¸» °Í.
+// ì§ì ‘ ì”¬ì— ë°°ì¹˜í•˜ì§€ ë§ ê²ƒ (Inspectorì—ì„œ P2P ì„¤ì •ì„ ì˜¤ë²„ë¼ì´ë“œí•  ë•Œë§Œ ì”¬ì— ë°°ì¹˜ ê°€ëŠ¥).
 namespace Server
 {
+    public enum SteamJoinResult
+    {
+        Success = 0,
+        PasswordRequired = 1,
+        Failed = 2,
+    }
+
     public class ServerManager : Singleton<ServerManager>
     {
-        private string _hostIP = "142.249.56.163";
-        private bool _useLocalHost = false;
+        [Header("P2P / ë¡œì»¬ í…ŒìŠ¤íŠ¸ ì„¤ì •")]
+        [Tooltip("SteamP2P: Steam ë¡œë¹„ + Steam SDR P2P ë©€í‹°í”Œë ˆì´\nLocalDevTcp: 1PC ë‹¤ì¤‘ í´ë¼ì´ì–¸íŠ¸ ê°œë°œ í…ŒìŠ¤íŠ¸ (127.0.0.1:4040)")]
+        [SerializeField] private NetworkTransportMode _transportMode = NetworkTransportMode.SteamP2P;
 
-        // ÀçÁ¢¼Ó ½ÃÄö½º on/off Åä±Û - ÄÚµå¿¡¼­ Á÷Á¢ º¯°æÇÑ´Ù.
-        // true = ÀçÁ¢¼Ó ½ÃÄö½º ÀüÃ¼(Hello Àü¼Û/Æ¼ÄÏ ÀúÀå/²÷±è °¨Áö º¹±¸/ÀçÁ¢¼Ó ½Ãµµ/S_Heartbeat ¿¡ÄÚ) È°¼º.
-        // false = ¿ÏÀü ·¹°Å½Ã µ¿ÀÛ(Hello ¹ÌÀü¼Û, ¿öÄ¡µ¶¡¤keepalive ¾øÀ½, ²÷°Üµµ ¾Æ¹« º¹±¸ ¾øÀ½ - ±âÁ¸ Å¬¶ó¿Í 100% µ¿ÀÏ).
-        // ½ÇÇà Áß º¯°æ ½Ã ´ÙÀ½ ÆÇÁ¤ ½ÃÁ¡ºÎÅÍ Àû¿ëµÈ´Ù.
+        [Tooltip("í˜¸ìŠ¤íŠ¸ í¬í•¨ ìµœëŒ€ í”Œë ˆì´ì–´ ìˆ˜ (ê¸°ë³¸ 2ì¸, 1~8ì¸ í™•ì¥ ê°€ëŠ¥)")]
+        [SerializeField, Range(1, 8)] private int _maxPlayers = 2;
+
+        [Tooltip("LocalDevTcp ëª¨ë“œì—ì„œ í˜¸ìŠ¤íŠ¸ê°€ ë°”ì¸ë“œí•˜ê³  ê²ŒìŠ¤íŠ¸ê°€ ì ‘ì†í•  ë¡œì»¬ í¬íŠ¸")]
+        [SerializeField] private int _localTcpPort = 4040;
+
+        [Tooltip("LocalDevTcp ëª¨ë“œ ì ‘ì† ëŒ€ìƒ í˜¸ìŠ¤íŠ¸ IP (ê¸°ë³¸ 127.0.0.1)")]
+        [SerializeField] private string _localTcpHost = "127.0.0.1";
+
+        [Tooltip("SteamP2P ë¡œë¹„ ìƒì„± ì‹œ ì¹œêµ¬ ì „ìš©(FriendsOnly) ì—¬ë¶€ (falseë©´ ê³µê°œ ë¡œë¹„)")]
+        [SerializeField] private bool _friendsOnlyLobby = false;
+
+        [Tooltip("Steam SDR P2P ê°€ìƒ í¬íŠ¸ (ê¸°ë³¸ 0)")]
+        [SerializeField] private int _steamVirtualPort = 0;
+
+        [Tooltip("trueì´ë©´ Assets/Resources/Json/P2PNetworkSettings.json ì„¤ì •ì„ ìë™ ë¡œë“œí•´ ëª¨ë“  ì”¬/ê°€ìƒ í”Œë ˆì´ì–´/ë¹Œë“œì—ì„œ ë™ì¼í•œ ëª¨ë“œë¥¼ ì‚¬ìš©í•œë‹¤.")]
+        [SerializeField] private bool _loadSettingsFromResources = true;
+
+        // ì¬ì ‘ì† ì‹œí€€ìŠ¤ on/off í† ê¸€ - ì½”ë“œì—ì„œ ì§ì ‘ ë³€ê²½í•œë‹¤.
         public bool UseReconnectSequence = true;
+
+        public NetworkTransportMode TransportMode
+        {
+            get
+            {
+                EnsureSettingsLoaded();
+                return _transportMode;
+            }
+            set
+            {
+                EnsureSettingsLoaded();
+                _transportMode = value;
+            }
+        }
+
+        public int MaxPlayers
+        {
+            get
+            {
+                EnsureSettingsLoaded();
+                return _maxPlayers;
+            }
+            set
+            {
+                EnsureSettingsLoaded();
+                _maxPlayers = Mathf.Clamp(value, 1, 8);
+            }
+        }
+
+        public int LocalTcpPort
+        {
+            get
+            {
+                EnsureSettingsLoaded();
+                return _localTcpPort;
+            }
+            set
+            {
+                EnsureSettingsLoaded();
+                _localTcpPort = value;
+            }
+        }
+
+        public string LocalTcpHost
+        {
+            get
+            {
+                EnsureSettingsLoaded();
+                return _localTcpHost;
+            }
+            set
+            {
+                EnsureSettingsLoaded();
+                _localTcpHost = string.IsNullOrWhiteSpace(value) ? "127.0.0.1" : value.Trim();
+            }
+        }
+
+        public bool FriendsOnlyLobby
+        {
+            get
+            {
+                EnsureSettingsLoaded();
+                return _friendsOnlyLobby;
+            }
+            set
+            {
+                EnsureSettingsLoaded();
+                _friendsOnlyLobby = value;
+            }
+        }
 
         public WorldStateRouter Router { get; } = new();
         public bool IsEnterRoom = false;
-        public bool IsConnected => _stream != null && _client != null && _client.Connected;
+        public bool IsConnected => _transport != null && _transport.IsConnected;
+        public bool IsLocalLoopback => _transport != null && _transport.IsLocalLoopback;
+        public bool IsHosting => _localHost != null && _localHost.IsHosting;
+        public string ActiveHostRoomId => _localHost?.HostRoomId ?? string.Empty;
+        public int ActiveLocalTcpPort => _localHost?.ActiveLocalTcpPort ?? 0;
 
-        // ÀçÁ¢¼Ó ¿Ï·á ÈÄ SessionReconnector°¡ °¨½Ã ´ë»ó(»õ ¼ö½Å ÀÎ½ºÅÏ½º)À» °»½ÅÇÒ ¶§ »ç¿ëÇÑ´Ù
+        // ë§ˆì§€ë§‰ ReconnectTransportAsync ì‹¤íŒ¨ ì‹œ ì „ì†¡ ê³„ì¸µì´ ì „ë‹¬í•œ ì¢…ë£Œ ì‚¬ìœ  (1001 HostShutdown / 1002 ServerFull íŒë³„ìš©)
+        public int LastReconnectCloseReason { get; private set; } = ClientCloseReasons.Normal;
+
+        // ì¬ì ‘ì† ì™„ë£Œ í›„ SessionReconnectorê°€ ê°ì‹œ ëŒ€ìƒ(ìƒˆ ìˆ˜ì‹  ì¸ìŠ¤í„´ìŠ¤)ì„ ê°±ì‹ í•  ë•Œ ì‚¬ìš©í•œë‹¤
         public PacketReceiver CurrentReceiver => _packetReceiver;
+        public PacketReceiver ActiveReceiver => _packetReceiver;
 
-        // ¿¬°á ²÷±è Å×½ºÆ® µµ±¸(DisconnectTestTools)°¡ ÇöÀç TCP Å¬¶óÀÌ¾ğÆ®¸¦ ´İÀ» ¶§ »ç¿ëÇÑ´Ù
-        public TcpClient ActiveClient => _client;
+        // ì—°ê²° ëŠê¹€ í…ŒìŠ¤íŠ¸ ë„êµ¬(DisconnectTestTools)ê°€ í˜„ì¬ ì „ì†¡ ê³„ì¸µì„ ì œì–´í•  ë•Œ ì‚¬ìš©í•œë‹¤
+        public IClientTransport ActiveTransport => _transport;
 
-        private string _localHost = "127.0.0.1";
+        public string SessionToken => _reconnector.ReconnectToken;
+        public string PlayerId => _reconnector.StablePlayerId;
 
-        private TcpClient _client = new(); // ´Ü¼ø Tcp°¡ ¾Æ´Ï¶ó Socket´ÜÀ§·Î ±¸Á¶ ¼öÁ¤ÇØ¼­ tcp/udp ¸ğµÎ ¹ŞÀ» ¼ö ÀÖ°Ô ÇØ¾ß ÇÔ
-        private NetworkStream _stream;
-        private bool _sendFailedLogged = false; // ÇöÀç ¿¬°á¿¡¼­ ¼Û½Å ½ÇÆĞ ·Î±×¸¦ ³²°å´ÂÁö (½ºÆÔ ¹æÁö) - »õ ¿¬°á¸¶´Ù OpenFreshConnectionAsync¿¡¼­ ¸®¼Â
+        private IClientTransport _transport;
+        private ILocalServerHostController _localHost;
+        private bool _sendFailedLogged;
+
+        // ë§ˆì§€ë§‰ ì›ê²© ì ‘ì† ëŒ€ìƒ (SessionReconnector ì¬ì ‘ì† ë° ë¡œì»¬ íƒ€ê¹ƒ ë³€ê²½ ê°ì§€ìš©)
+        private NetworkTransportMode _activeRemoteMode = NetworkTransportMode.LocalDevTcp;
+        private ulong _activeRemoteHostSteamId;
+        private string _activeRemoteHostIp = "127.0.0.1";
+        private int _activeRemotePort = 4040;
 
         private PacketReceiver _packetReceiver = new();
         private PacketDispatcher _packetDispatcher = new();
         private JobWorker _jobWorker = new();
-        private SessionReconnector _reconnector = new(); // ¿¬°á ÀçÈ°¿ë ±â¹İ (²÷±è °¨Áö/ÀçÁ¢¼Ó/½Å±Ô Á¢¼Ó ÇÃ·Î¿ì) - ServerManager°¡ ¼ÒÀ¯
+        private SessionReconnector _reconnector = new();
 
         private CancellationTokenSource _cts;
-        private CancellationTokenSource _receiveCts; // ¼ö½Å Àü¿ë CTS - ÀçÁ¢¼Ó Á¤¸® ½Ã ÀÌ°Í¸¸ Ãë¼ÒÇÑ´Ù (°ø¿ë _cts¸¦ Ãë¼ÒÇÏ¸é JobWorkerÀÇ StartProcess ·çÇÁ ÅäÅ«µµ ÇÔ²² Ãë¼ÒµÇ¹Ç·Î ºĞ¸®)
+        private bool _initialized;
+        private bool _settingsLoaded;
+        private SteamLobbyManager _subscribedLobbyManager;
+
+        [Serializable]
+        private sealed class P2PNetworkSettingsDto
+        {
+            public string transportMode = "LocalDevTcp";
+            public int maxPlayers = 2;
+            public string localTcpHost = "127.0.0.1";
+            public int localTcpPort = 4040;
+            public bool friendsOnlyLobby = false;
+            public int steamVirtualPort = 0;
+        }
+
+        private void EnsureSettingsLoaded()
+        {
+            if (_settingsLoaded) return;
+            _settingsLoaded = true;
+
+            if (!_loadSettingsFromResources) return;
+
+            TextAsset asset = Resources.Load<TextAsset>("Json/P2PNetworkSettings");
+            if (asset == null || string.IsNullOrWhiteSpace(asset.text)) return;
+
+            try
+            {
+                P2PNetworkSettingsDto dto = JsonUtility.FromJson<P2PNetworkSettingsDto>(asset.text);
+                if (dto == null) return;
+
+                if (Enum.TryParse(dto.transportMode, ignoreCase: true, out NetworkTransportMode parsedMode))
+                {
+                    _transportMode = parsedMode;
+                }
+
+                if (dto.maxPlayers >= 1 && dto.maxPlayers <= 8)
+                {
+                    _maxPlayers = dto.maxPlayers;
+                }
+
+                if (!string.IsNullOrWhiteSpace(dto.localTcpHost))
+                {
+                    _localTcpHost = dto.localTcpHost.Trim();
+                }
+
+                if (dto.localTcpPort > 0 && dto.localTcpPort <= 65535)
+                {
+                    _localTcpPort = dto.localTcpPort;
+                }
+
+                _friendsOnlyLobby = dto.friendsOnlyLobby;
+                _steamVirtualPort = dto.steamVirtualPort;
+
+                Debug.Log($"[ServerManager] P2PNetworkSettings ë¡œë“œ ì™„ë£Œ (mode={_transportMode}, maxPlayers={_maxPlayers}, localTcp={_localTcpHost}:{_localTcpPort})");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[ServerManager] P2PNetworkSettings.json íŒŒì‹± ì‹¤íŒ¨: {ex.Message}");
+            }
+        }
 
         private void Start()
         {
-            Initialize(); // GameManager µîÀ¸·Î ³Ñ°Ü¾ß ÇÔ
+            Initialize();
         }
 
-        public async void Initialize()
+        private void Update()
         {
-            _cts = new();
-            //_packetDispatcher.Initialize();
+            _transport?.Poll();
+        }
+
+        private void OnApplicationQuit()
+        {
+            StopSessionAndHost();
+            _reconnector.Shutdown();
+
+            SteamBootstrap.OnBeforeSteamShutdown -= StopSessionAndHost;
+            DetachLobbyEvents();
+
+            CancellationTokenSource cts = _cts;
+            _cts = null;
+
+            try
+            {
+                cts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // ì´ë¯¸ Disposeë¨
+            }
+
+            cts?.Dispose();
+            _initialized = false;
+        }
+
+        public void Initialize()
+        {
+            EnsureSettingsLoaded();
+
+            if (_initialized) return;
+            _initialized = true;
+
+            _cts = new CancellationTokenSource();
             Router.Initialize();
             _jobWorker.Initialize();
-            _reconnector.Initialize(); // ½Ã½ºÅÛ ÇÚµé·¯(S_SessionTicket/S_ReconnectResult/S_Heartbeat/S_ReconnectSnapshot) µî·Ï + ¼ö½Å Á¤Áö ¿öÄ¡µ¶ ½ÃÀÛ
+            _reconnector.Initialize();
 
             _ = _jobWorker.StartProcess(_cts.Token);
 
-            await StartSessionAsync();
+            SteamBootstrap.OnBeforeSteamShutdown -= StopSessionAndHost;
+            SteamBootstrap.OnBeforeSteamShutdown += StopSessionAndHost;
+            AttachLobbyEventsIfAvailable();
         }
 
         /// <summary>
-        /// ½Å±Ô Á¢¼Ó ÇÃ·Î¿ì - Ã¹ Á¢¼Ó(Initialize °æ·Î)°ú ÀçÁ¢¼Ó ½ÇÆĞ ÈÄ(SessionReconnector)°¡
-        /// µ¿ÀÏ ÄÚµå °æ·Î¸¦ Å¸µµ·Ï ±âÁ¸ Á¢¼Ó ÀıÂ÷¸¦ °ø¿ëÈ­Çß´Ù.
-        /// connect ¡æ ½ºÆ®¸² ¼ö¸³ ¡æ ¼¼¼Ç Hello Àü¼Û ¡æ Á¢¼Óº° ¼¼¼Ç »óÅÂ ¸®¼Â.
+        /// ì…€í”„ í˜¸ìŠ¤íŒ… ì‹œì‘ í”Œë¡œìš° (SteamP2P / LocalDevTcp ê³µìš©).
         /// </summary>
-        public async UniTask StartSessionAsync()
+        public async UniTask<bool> StartHostingAsync(string roomName, string password, CancellationToken ct = default)
         {
-            await OpenFreshConnectionAsync();
+            if (!_initialized) Initialize();
 
-            // Á¢¼Ó ¼ö¸³ Á÷ÈÄ ¼¼¼Ç Çù»ó - C_SessionHello Àü¼Û.
-            // ÀçÁ¢¼Ó ½ºÀ§Ä¡°¡ ²¨Áø ¼­¹ö¿¡¼­´Â ÀÌ ÆĞÅ¶ÀÌ À¯Áöº¸¼ö¿ë °ÔÀÌÆÃ ÆĞÅ¶ÀÌ¶ó ¾ÈÀüÇÏ°Ô ¹«½ÃµÇ°í,
-            // Ã¹ ÀÏ¹İ ÆĞÅ¶ÀÌ ¿À¸é ±×¶§ ¶óÀÌºê(Live) ÀüÈ¯µÇ¾î ±âÁ¸ °ÔÀÓÇÃ·¹ÀÌ Èå¸§À» ±×´ë·Î ÁøÇàÇÑ´Ù
-            // ÀçÁ¢¼Ó ½ÃÄö½º Åä±Û(UseReconnectSequence)ÀÌ ONÀÏ ¶§¸¸ Hello¸¦ Àü¼ÛÇÑ´Ù - OFF¸é ¿ÏÀü ·¹°Å½Ã µ¿ÀÛÀ¸·Î ¹ÌÀü¼Û
-            if (UseReconnectSequence)
+            StopSessionAndHost();
+
+            string normalizedName = string.IsNullOrWhiteSpace(roomName) ? "Host Room" : roomName.Trim();
+            string normalizedPassword = password ?? string.Empty;
+            bool hasPassword = !string.IsNullOrEmpty(normalizedPassword);
+
+            try
             {
-                SessionHelloPacket helloPacket = new()
+                ulong hostSteamId = 0;
+
+                if (_transportMode == NetworkTransportMode.SteamP2P)
                 {
-                    ProtocolVersion = 1,
-                    Capabilities = (int)(SessionCapability.Reconnect | SessionCapability.ServerHeartbeat),
-                    RequestId = TimeUtil.NowMs(), // Unity ÂüÁ¶ ¾î¼Àºí¸®(.NET Standard 2.1)¿¡´Â Environment.TickCount64°¡ ¾ø¾î Stopwatch ±â¹İ TimeUtil.NowMs()·Î ´ëÃ¼
+                    if (!SteamBootstrap.EnsureInitialized())
+                    {
+                        Debug.LogError("[ServerManager] Steam ì´ˆê¸°í™” ì‹¤íŒ¨ë¡œ SteamP2P í˜¸ìŠ¤íŒ…ì„ ì‹œì‘í•  ìˆ˜ ì—†ìŠµë‹ˆë‹¤.");
+                        return false;
+                    }
+
+                    SteamLobbyManager lobbyManager = SteamLobbyManager.EnsureCreated();
+                    AttachLobbyEventsIfAvailable();
+
+                    await lobbyManager.CreateLobbyAsync(_maxPlayers, normalizedName, hasPassword, _friendsOnlyLobby, ct);
+                    hostSteamId = SteamBootstrap.LocalSteamId;
+                }
+
+                ILocalServerHostController hostController = LocalServerHostRegistry.Create();
+                _localHost = hostController;
+
+                P2PHostLaunchConfig launchConfig = new()
+                {
+                    Mode = _transportMode,
+                    MaxPlayers = _maxPlayers,
+                    DoorRequiredPlayers = null,
+                    RoomName = normalizedName,
+                    RoomPassword = normalizedPassword,
+                    HostSteamId = hostSteamId,
+                    VirtualPort = _steamVirtualPort,
+                    LocalTcpPort = _localTcpPort,
+                    LocalTcpBindAddress = _localTcpHost,
+                    AutoCreateRoomOnStart = true,
                 };
-                await SendData(PacketSerializer.Serialize(helloPacket));
+
+                IClientTransport loopbackTransport = await hostController.StartHostAsync(launchConfig, ct);
+
+                await AttachAndConnectTransportAsync(loopbackTransport, sendHello: true, ct);
+
+                CreateRoomPacket createRoomPacket = new()
+                {
+                    RoomName = normalizedName,
+                    RoomPassword = normalizedPassword,
+                };
+                await SendData(PacketSerializer.Serialize(createRoomPacket));
+
+                if (_transportMode == NetworkTransportMode.SteamP2P && SteamLobbyManager.Instance != null)
+                {
+                    SteamLobbyManager.Instance.MarkLobbyJoinable(hostController.HostRoomId);
+                }
+
+                Debug.Log($"[ServerManager] í˜¸ìŠ¤íŒ… ì‹œì‘ ì™„ë£Œ (mode={_transportMode}, roomId={hostController.HostRoomId}, tcpPort={hostController.ActiveLocalTcpPort})");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[ServerManager] í˜¸ìŠ¤íŒ… ì‹œì‘ ì‹¤íŒ¨: {ex.Message}");
+                StopSessionAndHost();
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Steam ë¡œë¹„ì— ì°¸ê°€í•˜ê³  í˜¸ìŠ¤íŠ¸ SteamIDë¡œ SDR P2P ì—°ê²°ì„ ìˆ˜ë¦½í•œ ë’¤ C_JoinRoomì„ ì „ì†¡í•œë‹¤.
+        /// </summary>
+        public async UniTask<bool> JoinSteamLobbyAsync(ulong lobbyId, string password = "", CancellationToken ct = default)
+        {
+            var outcome = await JoinSteamLobbyWithResultAsync(lobbyId, password, promptIfPasswordRequired: false, ct);
+            return outcome.Result == SteamJoinResult.Success;
+        }
+
+        /// <summary>
+        /// ì´ˆëŒ€(+connect_lobby / GameLobbyJoinRequested_t) ë“± ë¹„ë°€ë²ˆí˜¸ ì—¬ë¶€ë¥¼ ëª¨ë¥´ëŠ” ì§„ì… ê²½ë¡œë¥¼ ì§€ì›í•œë‹¤.
+        /// promptIfPasswordRequiredê°€ trueì´ê³  ë¹„ë°€ë²ˆí˜¸ê°€ ì„¤ì •ëœ ë¡œë¹„ì— ë¹ˆ ë¹„ë°€ë²ˆí˜¸ë¡œ ì§„ì…í•˜ë©´
+        /// ë¡œë¹„ ë©”íƒ€ë°ì´í„°ë¥¼ ë°˜í™˜í•˜ê³  SteamJoinResult.PasswordRequiredë¥¼ ëŒë ¤ì¤˜ ë¹„ë°€ë²ˆí˜¸ ëª¨ë‹¬ì„ ë„ìš¸ ìˆ˜ ìˆê²Œ í•œë‹¤.
+        /// </summary>
+        public async UniTask<(SteamJoinResult Result, SteamLobbyInfo LobbyInfo)> JoinSteamLobbyWithResultAsync(
+            ulong lobbyId,
+            string password,
+            bool promptIfPasswordRequired,
+            CancellationToken ct = default)
+        {
+            if (!_initialized) Initialize();
+
+            StopSessionAndHost();
+
+            try
+            {
+                if (!SteamBootstrap.EnsureInitialized())
+                {
+                    Debug.LogError("[ServerManager] Steam ì´ˆê¸°í™” ì‹¤íŒ¨ë¡œ ë¡œë¹„ì— ì°¸ê°€í•  ìˆ˜ ì—†ìŠµë‹ˆë‹¤.");
+                    return (SteamJoinResult.Failed, null);
+                }
+
+                SteamLobbyManager lobbyManager = SteamLobbyManager.EnsureCreated();
+                AttachLobbyEventsIfAvailable();
+
+                SteamLobbyInfo info = await lobbyManager.JoinLobbyAsync(lobbyId, ct);
+
+                if (promptIfPasswordRequired && info.HasPassword && string.IsNullOrEmpty(password))
+                {
+                    // ë¹„ë°€ë²ˆí˜¸ ì…ë ¥ ì „ì—ëŠ” ë¡œë¹„ ì ìœ ë¥¼ ì ì‹œ ë¹„ì›Œ ë‘ê³  ë©”íƒ€ë°ì´í„°ë§Œ UIë¡œ ì „ë‹¬í•œë‹¤
+                    lobbyManager.LeaveLobby();
+                    return (SteamJoinResult.PasswordRequired, info);
+                }
+
+                _activeRemoteMode = NetworkTransportMode.SteamP2P;
+                _activeRemoteHostSteamId = info.HostSteamId;
+
+                SteamClientTransport steamTransport = new(info.HostSteamId, _steamVirtualPort);
+                await AttachAndConnectTransportAsync(steamTransport, sendHello: true, ct);
+
+                JoinRoomPacket joinPacket = new()
+                {
+                    RoomId = info.RoomId ?? string.Empty,
+                    RoomPassword = password ?? string.Empty,
+                };
+                await SendData(PacketSerializer.Serialize(joinPacket));
+
+                Debug.Log($"[ServerManager] Steam ë¡œë¹„ ì°¸ê°€ ë° P2P ì ‘ì† ì™„ë£Œ (lobby={lobbyId}, host={info.HostSteamId}, room={info.RoomId})");
+                return (SteamJoinResult.Success, info);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[ServerManager] Steam ë¡œë¹„ ì°¸ê°€ ì‹¤íŒ¨ (lobby={lobbyId}): {ex.Message}");
+                StopSessionAndHost();
+                return (SteamJoinResult.Failed, null);
+            }
+        }
+
+        /// <summary>
+        /// LocalDevTcp ëª¨ë“œì—ì„œ ë¡œë¹„ ëª©ë¡ ì¡°íšŒ(C_GetRoom) ë“±ì„ ìœ„í•´ ë¡œì»¬ í˜¸ìŠ¤íŠ¸ TCP ì—°ê²°ë§Œ ìˆ˜ë¦½í•œë‹¤.
+        /// ì´ë¯¸ ì—°ê²°ëœ ìƒíƒœë¼ë„ ëŒ€ìƒ IP/í¬íŠ¸ê°€ ë³€ê²½ë˜ì—ˆìœ¼ë©´ ê¸°ì¡´ ì—°ê²°ê³¼ ì„¸ì…˜ ìƒíƒœë¥¼ ì •ë¦¬í•˜ê³  ìƒˆë¡œ ì ‘ì†í•œë‹¤.
+        /// </summary>
+        public async UniTask<bool> ConnectLocalHostForLobbyQueryAsync(
+            string hostIp = null,
+            int? port = null,
+            CancellationToken ct = default)
+        {
+            if (!_initialized) Initialize();
+
+            string targetHost = string.IsNullOrWhiteSpace(hostIp) ? _localTcpHost : hostIp.Trim();
+            int targetPort = port ?? _localTcpPort;
+
+            if (IsConnected &&
+                !IsLocalLoopback &&
+                _activeRemoteMode == NetworkTransportMode.LocalDevTcp &&
+                string.Equals(_activeRemoteHostIp, targetHost, StringComparison.OrdinalIgnoreCase) &&
+                _activeRemotePort == targetPort)
+            {
+                return true;
             }
 
-            // »õ ¼¼¼ÇÀÇ Á¢¼Óº° »óÅÂ ¸®¼Â - Æ¼ÄÏ ´ë±â Å¸ÀÌ¸Ó¿Í ²÷±è Äİ¹é ¸èµî °¡µå°¡ ¿©±â¼­ »õ·Î ÁØºñµÈ´Ù
-            _reconnector.BeginSession(_packetReceiver);
-        }
+            _reconnector.ResetSessionState();
+            TeardownConnection(linger: false);
 
-        /// <summary>
-        /// °ø¿ë Á¢¼Ó ÀıÂ÷ - ±âÁ¸ ¿¬°áÀ» ¿ÏÀüÈ÷ Á¤¸®ÇÑ µÚ TcpClient/½ºÆ®¸²À» ´Ù½Ã ¼ö¸³ÇÏ°í ¼ö½Å ÅÂ½ºÅ©¸¦ ½ºÅ¸Æ®ÇÑ´Ù.
-        /// ´İÇô¹ö¸° ¼ÒÄÏÀº Àç»ç¿ëÇÒ ¼ö ¾øÀ¸¹Ç·Î ÀçÁ¢¼Ó¸¶´Ù TcpClient¸¦ »õ·Î ¸¸µç´Ù.
-        /// Hello ¾øÀÌ ÀçÁ¢¼Ó ¿äÃ»¸¸ º¸³»´Â ½Ãµµ °æ·Î¿Í, Hello¸¦ ÀÌ¾î¼­ º¸³»´Â ½Å±Ô Á¢¼Ó °æ·Î ¾çÂÊÀÌ ÀÌ ¸Ş¼­µå¸¦ °øÀ¯ÇÑ´Ù
-        /// </summary>
-        public async UniTask OpenFreshConnectionAsync()
-        {
-            TeardownConnection();
-            _sendFailedLogged = false; // ¿¬°áº° ¼Û½Å ½ÇÆĞ ·Î±× ¸®¼Â
-
-            string host = _useLocalHost ? _localHost : _hostIP;
-
-            _receiveCts = new(); // ÀÌ ¿¬°á¿¡¸¸ ±Í¼ÓµÇ´Â ¼ö½Å Àü¿ë ÅäÅ«
-            _client = new TcpClient();
-            _client.NoDelay = true;
-            await _client.ConnectAsync(host, 4040);
-
-            Debug.Log("Connected to server");
-
-            _stream = _client.GetStream();
-
-            _packetReceiver = new PacketReceiver();
-
-            // ½º·¹µåÇ® ¶÷´Ù°¡ ÇÊµå(_packetReceiver/_stream/_receiveCts)¸¦ ½ÇÇà Áß¿¡ ÀçÀĞÁö ¾Ê°Ô
-            // ½ÃÀÛ ½ÃÁ¡ÀÇ °ªÀ» ·ÎÄÃ·Î Ä¸Ã³ÇØ Àü´ŞÇÑ´Ù - µÎ Á¢¼Ó ÀıÂ÷°¡ °ãÃÄµµ ¼ö½Å ÅÂ½ºÅ©´Â
-            // ÀÚ±â ¼¼´ëÀÇ ¼ö½Å ÀÎ½ºÅÏ½º/½ºÆ®¸²/ÅäÅ«¿¡¸¸ ¹­ÀÎ´Ù
-            PacketReceiver receiver = _packetReceiver;
-            NetworkStream stream = _stream;
-            CancellationTokenSource receiveCts = _receiveCts;
-
-            _ = UniTask.RunOnThreadPool(() =>
+            try
             {
-                _ = receiver.StartAsync(stream, receiveCts.Token, _reconnector.NotifyConnectionLost);
-            });
+                _activeRemoteMode = NetworkTransportMode.LocalDevTcp;
+                _activeRemoteHostIp = targetHost;
+                _activeRemotePort = targetPort;
+
+                LocalTcpClientTransport tcpTransport = new(targetHost, targetPort);
+                await AttachAndConnectTransportAsync(tcpTransport, sendHello: true, ct);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[ServerManager] ë¡œì»¬ í˜¸ìŠ¤íŠ¸({targetHost}:{targetPort}) ì—°ê²° ì‹¤íŒ¨: {ex.Message}");
+                _reconnector.ResetSessionState();
+                TeardownConnection(linger: false);
+                return false;
+            }
         }
 
         /// <summary>
-        /// ÇöÀç ¿¬°á Á¤¸® - ¼ö½Å ÅÂ½ºÅ©¿¡ Á¤¸® Ç¥½Ã¸¦ ¼±(à»)À¸·Î ÇÏ°í(Unity Mono BCLÀÇ ReadAsync´Â ´ë±â Áß Ãë¼Ò°¡
-        /// ¾È °É·Á close ½Ã IOException/ObjectDisposedExceptionÀ¸·Î ºüÁö¹Ç·Î, Ç¥½ÃµÈ ¿¹¿Ü´Â ²÷±è Äİ¹é ¾øÀÌ ¼Ò¸êÇÑ´Ù)
-        /// ¼ö½Å Àü¿ë CTS¸¦ Ãë¼Ò/DisposeÇÏ°í ½ºÆ®¸²/¼ÒÄÏÀ» ´İ´Â´Ù. _streamÀº null·Î µÎ¾î Á¤¸®µÈ ¿¬°á·ÎÀÇ ÀÜ¿© ¾²±â°¡
-        /// Á×Àº ½ºÆ®¸²À» ÇâÇÏÁö ¾Ê°Ô ÇÑ´Ù. JobWorkerÀÇ _cts´Â °Çµå¸®Áö ¾ÊÀ¸¹Ç·Î ÀçÁ¢¼Ó Áß¿¡µµ ÀÛ¾÷ Å¥´Â °è¼Ó µ¿ÀÛÇÑ´Ù
+        /// LocalDevTcp ëª¨ë“œì—ì„œ ë¡œì»¬ í˜¸ìŠ¤íŠ¸(ê¸°ë³¸ 127.0.0.1:4040)ì— ì ‘ì†í•´ C_JoinRoomì„ ì „ì†¡í•œë‹¤.
         /// </summary>
-        public void TeardownConnection()
+        public async UniTask<bool> JoinLocalHostAsync(
+            string hostIp,
+            int port,
+            string roomId = "",
+            string password = "",
+            CancellationToken ct = default)
         {
-            // 1) ¼ö½Å ÅÂ½ºÅ©°¡ ÀÇµµ Á¤¸®ÀÓÀ» Á¦ÀÏ ¸ÕÀú ¾Ë°Ô ÇÑ´Ù - ÀÌÈÄ ¹ß»ıÇÏ´Â ¿¹¿Ü´Â ²÷±è Äİ¹éÀ» ¹ßÈ­ÇÏÁö ¾Ê´Â´Ù
+            if (!_initialized) Initialize();
+
+            StopSessionAndHost();
+
+            string targetHost = string.IsNullOrWhiteSpace(hostIp) ? _localTcpHost : hostIp.Trim();
+            int targetPort = port > 0 ? port : _localTcpPort;
+
+            try
+            {
+                _activeRemoteMode = NetworkTransportMode.LocalDevTcp;
+                _activeRemoteHostIp = targetHost;
+                _activeRemotePort = targetPort;
+
+                LocalTcpClientTransport tcpTransport = new(targetHost, targetPort);
+                await AttachAndConnectTransportAsync(tcpTransport, sendHello: true, ct);
+
+                JoinRoomPacket joinPacket = new()
+                {
+                    RoomId = roomId ?? string.Empty,
+                    RoomPassword = password ?? string.Empty,
+                };
+                await SendData(PacketSerializer.Serialize(joinPacket));
+
+                Debug.Log($"[ServerManager] ë¡œì»¬ í˜¸ìŠ¤íŠ¸ ì°¸ê°€ ìš”ì²­ ì™„ë£Œ ({targetHost}:{targetPort}, roomId='{roomId}')");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[ServerManager] ë¡œì»¬ í˜¸ìŠ¤íŠ¸ ì°¸ê°€ ì‹¤íŒ¨ ({targetHost}:{targetPort}): {ex.Message}");
+                StopSessionAndHost();
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// SessionReconnectorê°€ ê¸°ì¡´ ì›ê²© í˜¸ìŠ¤íŠ¸ë¡œ ìƒˆ ì „ì†¡ ì—°ê²°ì„ ìˆ˜ë¦½í•  ë•Œ í˜¸ì¶œí•œë‹¤ (Hello ë¯¸ì „ì†¡).
+        /// ì‹¤íŒ¨ ì‹œ LastReconnectCloseReasonì— ì „ì†¡ ì¢…ë£Œ ì‚¬ìœ (ì˜ˆ: 1001 HostShutdown / 1002 ServerFull)ë¥¼ ë³´ì¡´í•œë‹¤.
+        /// </summary>
+        public async UniTask<bool> ReconnectTransportAsync(CancellationToken ct = default)
+        {
+            LastReconnectCloseReason = ClientCloseReasons.Normal;
+
+            if (IsHosting || IsLocalLoopback) return false;
+
+            IClientTransport nextTransport;
+
+            if (_activeRemoteMode == NetworkTransportMode.SteamP2P)
+            {
+                if (_activeRemoteHostSteamId == 0 || !SteamBootstrap.IsInitialized) return false;
+                nextTransport = new SteamClientTransport(_activeRemoteHostSteamId, _steamVirtualPort);
+            }
+            else
+            {
+                if (_activeRemotePort <= 0) return false;
+                nextTransport = new LocalTcpClientTransport(_activeRemoteHostIp, _activeRemotePort);
+            }
+
+            try
+            {
+                await AttachAndConnectTransportAsync(nextTransport, sendHello: false, ct);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LastReconnectCloseReason = nextTransport.LastCloseReason;
+                Debug.LogWarning($"[ServerManager] ì¬ì ‘ì† ì „ì†¡ ìˆ˜ë¦½ ì‹¤íŒ¨ (reason={LastReconnectCloseReason}): {ex.Message}");
+                TeardownConnection(linger: false);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// í˜„ì¬ ì—°ê²°ë§Œ ì •ë¦¬í•œë‹¤ (ë¡œì»¬ ServerHostì™€ Steam ë¡œë¹„ëŠ” ìœ ì§€ - SessionReconnector ì¬ì ‘ì† ì‹œë„ìš©).
+        /// </summary>
+        public void TeardownConnection(bool linger = false)
+        {
             PacketReceiver receiver = _packetReceiver;
 
             if (receiver != null)
@@ -141,70 +545,97 @@ namespace Server
                 receiver.IsClosing = true;
             }
 
-            // 2) ¼ö½Å Àü¿ë CTS Ãë¼Ò/Dispose - ÀÌ CTS¿¡ ±Í¼ÓµÈ ¼ö½Å ·çÇÁ¸¸ Á¾·áµÈ´Ù (JobWorkerÀÇ _cts ºÒº¯)
-            CancellationTokenSource receiveCts = _receiveCts;
-            _receiveCts = null;
+            IClientTransport transport = _transport;
+            _transport = null;
 
-            try
+            if (transport != null)
             {
-                receiveCts?.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // ÀÌ¹Ì DisposeµÈ CTS - ¹«½ÃÇÑ´Ù
-            }
+                transport.OnMessageReceived -= HandleTransportMessage;
+                transport.OnDisconnected -= HandleTransportDisconnected;
 
-            receiveCts?.Dispose();
+                try
+                {
+                    transport.Close(ClientCloseReasons.LocalClosing, "TeardownConnection", linger);
+                }
+                catch (Exception)
+                {
+                    // ë‹«ê¸° ì˜ˆì™¸ ë¬´ì‹œ
+                }
 
-            // 3) ½ºÆ®¸²/¼ÒÄÏ ´İ±â - _streamÀº ¸ÕÀú null·Î ºñ¿ö Á¤¸®µÈ ¿¬°á·ÎÀÇ ÀÜ¿© ¾²±â¸¦ ¸·´Â´Ù
-            NetworkStream stream = _stream;
-            _stream = null;
-            TcpClient client = _client;
-
-            try
-            {
-                stream?.Close();
-            }
-            catch (Exception)
-            {
-                // ÀÌ¹Ì ´İÈù ½ºÆ®¸² µî - ¹«½ÃÇÑ´Ù
-            }
-
-            try
-            {
-                client?.Close();
-            }
-            catch (Exception)
-            {
-                // ÀÌ¹Ì ´İÈù ¼ÒÄÏ µî - ¹«½ÃÇÑ´Ù
+                try
+                {
+                    transport.Dispose();
+                }
+                catch (Exception)
+                {
+                    // Dispose ì˜ˆì™¸ ë¬´ì‹œ
+                }
             }
         }
 
         /// <summary>
-        /// ¾ÆÁ÷ ¿­·Á ÀÖ´Â ½ºÆ®¸²¿¡ C_Disconnect ¿ø½Ã ÇÁ·¹ÀÓ(6¹ÙÀÌÆ® Çì´õ¸¸: ±æÀÌ 0 + C_Disconnect ID, ºó º»¹®)À»
-        /// ÃÖ¼±À» ´ÙÇØ Àü¼ÛÇÑ´Ù. ¼­¹ö´Â ¸í½ÃÀû Á¾·á¸¦ ¹ŞÀ¸¸é ÅäÅ«À» Áï½Ã ¹«È¿È­ÇÏ°í ¹æ Á¤¸®¸¦ ÁøÇàÇÑ´Ù.
-        /// Á×Àº ½ºÆ®¸²ÀÌ¸é ½ÇÆĞ´Â ¹«½ÃÇÑ´Ù (ÀçÁ¢¼Ó ±âÇÑ ¸¸·á/°ÅÀı ÈÄ ¼¼¼Ç Á¤¸® ¿ëµµ)
+        /// ìˆœì„œ ë³´ì¥ ì „ì²´ ì¢…ë£Œ: C_Disconnect(ë™ê¸° í”ŒëŸ¬ì‹œ) -> í´ë¼ì´ì–¸íŠ¸ ì „ì†¡ ì •ë¦¬(linger) -> ë¡œì»¬ ServerHost ì¤‘ì§€ -> Steam ë¡œë¹„ í‡´ì¥ -> ì„¸ì…˜ ìƒíƒœ ì´ˆê¸°í™”.
+        /// </summary>
+        public void StopSessionAndHost()
+        {
+            bool gracefulRemoteDisconnect = !IsHosting && IsConnected && !IsLocalLoopback;
+
+            if (gracefulRemoteDisconnect)
+            {
+                SendDisconnectFrameIfOpen();
+            }
+
+            _reconnector.ResetSessionState();
+            TeardownConnection(linger: gracefulRemoteDisconnect);
+
+            ILocalServerHostController host = _localHost;
+            _localHost = null;
+
+            if (host != null)
+            {
+                try
+                {
+                    host.StopHost(ClientCloseReasons.HostShutdown, "Host stopped session");
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning($"[ServerManager] ë¡œì»¬ í˜¸ìŠ¤íŠ¸ ì¤‘ì§€ ì˜ˆì™¸: {ex.Message}");
+                }
+
+                try
+                {
+                    host.Dispose();
+                }
+                catch (Exception)
+                {
+                    // Dispose ì˜ˆì™¸ ë¬´ì‹œ
+                }
+            }
+
+            if (SteamLobbyManager.Instance != null)
+            {
+                SteamLobbyManager.Instance.LeaveLobby();
+            }
+
+            IsEnterRoom = false;
+        }
+
+        /// <summary>
+        /// ì•„ì§ ì—´ë ¤ ìˆëŠ” ì›ê²© ì „ì†¡ì— C_Disconnect ì›ì‹œ í”„ë ˆì„(6ë°”ì´íŠ¸ í—¤ë”: ê¸¸ì´ 0 + C_Disconnect ID)ì„
+        /// ë™ê¸° ì†¡ì‹  + í”ŒëŸ¬ì‹œí•´ ì†Œì¼“ ì¢…ë£Œ ì§ì „ ì„œë²„ì— í™•ì‹¤íˆ ë„ë‹¬í•˜ë„ë¡ í•œë‹¤.
         /// </summary>
         public void SendDisconnectFrameIfOpen()
         {
-            TcpClient client = _client;
-            NetworkStream stream = _stream;
+            IClientTransport transport = _transport;
+            if (transport == null || !transport.IsConnected) return;
 
-            // Á¤¸®µÈ(teardownµÈ) ¿¬°á¿¡´Â ¾²Áö ¾Ê´Â´Ù - ½ºÆ®¸²ÀÌ ºñ¾ú°Å³ª ¼ÒÄÏÀÌ ´İÇûÀ¸¸é °Ç³Ê¶Ú´Ù
-            if (stream == null || client == null || !client.Connected) return;
-
-            byte[] frame = new byte[6]; // length(int, 4¹ÙÀÌÆ®) + id(ushort, 2¹ÙÀÌÆ®) - ºó º»¹®
+            byte[] frame = new byte[6];
             BitConverter.GetBytes(0).CopyTo(frame, 0);
             BitConverter.GetBytes((ushort)PacketId.C_Disconnect).CopyTo(frame, 4);
 
-            try
+            if (!transport.TrySendSync(frame, flush: true))
             {
-                stream.Write(frame, 0, frame.Length);
-            }
-            catch (Exception ex)
-            {
-                // ÀÌ¹Ì ´İÈù ½ºÆ®¸²ÀÌ¶ó¸é ½ÇÆĞ¸¦ ¹«½ÃÇÑ´Ù (Á¤¸®´Â ´İ±â Ã³¸®¿¡¼­ ¿Ï·áµÈ´Ù)
-                Debug.LogWarning($"[ServerManager] C_Disconnect ÇÁ·¹ÀÓ Àü¼Û ½ÇÆĞ(¹«½Ã) - {ex.GetType().Name}: {ex.Message}");
+                Debug.LogWarning("[ServerManager] C_Disconnect í”„ë ˆì„ ë™ê¸° ì „ì†¡ ì‹¤íŒ¨(ë¬´ì‹œ)");
             }
         }
 
@@ -215,28 +646,31 @@ namespace Server
 
         public async UniTask SendData(byte[] data)
         {
-            if (_stream == null)
+            if (data == null || data.Length == 0) return;
+
+            IClientTransport transport = _transport;
+
+            if (transport == null || !transport.IsConnected)
             {
-                // Á¤¸®µÈ ¿¬°á(ÀçÁ¢¼Ó Ã¢ µî) - °ÔÀÓÇÃ·¹ÀÌ ¼Û½ÅÀÌ µÇÇ®ÀÌµÇ¹Ç·Î È¸´ç ¿À·ù ·Î±×¸¦ ¿¬°á´ç 1È¸¸¸ ³²±ä´Ù
                 if (!_sendFailedLogged)
                 {
                     _sendFailedLogged = true;
-                    Debug.LogError($"STREAM = {_stream}.");
+                    Debug.LogWarning("[ServerManager] ì „ì†¡ ê³„ì¸µì´ ì—°ê²°ë˜ì–´ ìˆì§€ ì•Šì•„ ì†¡ì‹ ì„ ê±´ë„ˆëœë‹ˆë‹¤.");
                 }
+
                 return;
             }
+
             try
             {
-                await _stream.WriteAsync(data);
+                await transport.SendAsync(data);
             }
             catch (Exception ex)
             {
-                // ²÷±ä ½ºÆ®¸²À¸·ÎÀÇ ¼Û½ÅÀº ÀçÁ¢¼Ó Ã¢¿¡¼­ ÀÏ½ÃÀûÀ¸·Î ¹İº¹µÉ ¼ö ÀÖ´Ù - ¿¬°á´ç 1È¸¸¸ ·Î±×¸¦ ³²±â°í Á¶¿ëÈ÷ ½ÇÆĞ Ã³¸®
-                // (²÷±è ÆÇÁ¤/È¸º¹Àº ¼ö½Å ·çÇÁ¿Í SessionReconnector°¡ ´ã´çÇÏ¹Ç·Î ¿©±â¼­ ¿¹¿Ü¸¦ ¹èÃâÇÏÁö ¾Ê´Â´Ù)
                 if (!_sendFailedLogged)
                 {
                     _sendFailedLogged = true;
-                    Debug.LogWarning($"[ServerManager] ¼Û½Å ½ÇÆĞ (¿¬°á ²÷±è ÃßÁ¤) - {ex.GetType().Name}: {ex.Message}");
+                    Debug.LogWarning($"[ServerManager] ì†¡ì‹  ì‹¤íŒ¨ (ì—°ê²° ëŠê¹€ ì¶”ì •) - {ex.GetType().Name}: {ex.Message}");
                 }
             }
         }
@@ -262,9 +696,7 @@ namespace Server
 
         public void CreateRoom()
         {
-            CreateRoomPacket createRoomPacket = new();
-            var data = PacketSerializer.Serialize(createRoomPacket);
-            SendData(data);
+            StartHostingAsync("Host Room", string.Empty).Forget();
         }
 
         public void EnterRoom(string id)
@@ -273,17 +705,15 @@ namespace Server
 
             JoinRoomPacket joinRoomPacket = new()
             {
-                RoomId = id
+                RoomId = id,
             };
-            var data = PacketSerializer.Serialize(joinRoomPacket);
-            SendData(data);
+            _ = SendData(PacketSerializer.Serialize(joinRoomPacket));
         }
 
         public void GetRooms()
         {
             GetRoomPacket getRoomPacket = new();
-            var data = PacketSerializer.Serialize(getRoomPacket);
-            SendData(data);
+            _ = SendData(PacketSerializer.Serialize(getRoomPacket));
         }
 
         public void ExitRoom()
@@ -294,8 +724,90 @@ namespace Server
         public async UniTask ExitRoomAsync()
         {
             if (IsConnected)
+            {
                 await SendData(PacketSerializer.Serialize(new LeaveRoomPacket()));
+            }
+
             IsEnterRoom = false;
+        }
+
+        private async UniTask AttachAndConnectTransportAsync(
+            IClientTransport transport,
+            bool sendHello,
+            CancellationToken ct)
+        {
+            TeardownConnection(linger: false);
+            _sendFailedLogged = false;
+
+            PacketReceiver receiver = new();
+            receiver.Bind(_reconnector.NotifyConnectionLost);
+
+            _packetReceiver = receiver;
+            _transport = transport;
+
+            transport.OnMessageReceived += HandleTransportMessage;
+            transport.OnDisconnected += HandleTransportDisconnected;
+
+            try
+            {
+                await transport.ConnectAsync(ct);
+            }
+            catch
+            {
+                TeardownConnection(linger: false);
+                throw;
+            }
+
+            if (sendHello && UseReconnectSequence)
+            {
+                SessionHelloPacket helloPacket = new()
+                {
+                    ProtocolVersion = 1,
+                    Capabilities = (int)(SessionCapability.Reconnect | SessionCapability.ServerHeartbeat),
+                    RequestId = TimeUtil.NowMs(),
+                };
+                await SendData(PacketSerializer.Serialize(helloPacket));
+            }
+
+            if (sendHello)
+            {
+                _reconnector.BeginSession(receiver);
+            }
+        }
+
+        private void HandleTransportMessage(ReadOnlyMemory<byte> message)
+        {
+            _packetReceiver?.ProcessMessage(message);
+        }
+
+        private void HandleTransportDisconnected(int closeReason, string debug)
+        {
+            _packetReceiver?.NotifyTransportClosed(closeReason, debug);
+        }
+
+        private void AttachLobbyEventsIfAvailable()
+        {
+            SteamLobbyManager current = SteamLobbyManager.Instance;
+            if (current == null || ReferenceEquals(_subscribedLobbyManager, current)) return;
+
+            DetachLobbyEvents();
+
+            _subscribedLobbyManager = current;
+            _subscribedLobbyManager.OnOriginalHostLeft += HandleOriginalHostLeft;
+        }
+
+        private void DetachLobbyEvents()
+        {
+            if (_subscribedLobbyManager != null)
+            {
+                _subscribedLobbyManager.OnOriginalHostLeft -= HandleOriginalHostLeft;
+                _subscribedLobbyManager = null;
+            }
+        }
+
+        private void HandleOriginalHostLeft(ulong hostSteamId, string reason)
+        {
+            _reconnector.NotifyHostLeftLobby(reason);
         }
     }
 }

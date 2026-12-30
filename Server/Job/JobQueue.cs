@@ -6,19 +6,20 @@
 // - 샤드 배정 전(룸 등록 경합 창)에 Push된 작업은 임시 스테이징되고, InitShard에서 펌프가 장전되면 처리된다.
 public class JobQueue
 {
-    private readonly Room _room;
+    // [DISCARDED] 다중 샤드 리밸런서 룸 부하 측정 전용 — 단일 룸 P2P 리슨 서버 전환으로 미사용
+    // private readonly Room _room;
 
     private readonly Queue<Action> _jobs = new();
     private int _maxProcessCnt = 100;
 
     private bool _isProcessing = false;
 
-    // 현재 executor 샤드. 반드시 lock(_jobs) 내부에서만 읽기/교체한다.
+    // 현재 executor 게임 루프. 반드시 lock(_jobs) 내부에서만 읽기/교체한다.
     private Shard? _shard;
 
     public JobQueue(Room room)
     {
-        _room = room;
+        // _room = room;
     }
 
     // 현재 executor 샤드 (lock 내부에서 읽음)
@@ -58,14 +59,15 @@ public class JobQueue
         }
     }
 
-    // 마이그레이션 시작: 이 순간부터 새 작업은 target 샤드를 executor로 사용한다
-    public void BeginMigration(Shard target)
-    {
-        lock (_jobs)
-        {
-            _shard = target;
-        }
-    }
+    // [DISCARDED] 다중 샤드 마이그레이션 전용 — 단일 룸 P2P 리슨 서버 전환으로 미사용
+    // // 마이그레이션 시작: 이 순간부터 새 작업은 target 샤드를 executor로 사용한다
+    // public void BeginMigration(Shard target)
+    // {
+    //     lock (_jobs)
+    //     {
+    //         _shard = target;
+    //     }
+    // }
 
     public void Push(Action job)
     {
@@ -133,8 +135,6 @@ public class JobQueue
                 return;
             }
 
-            long startUs = TimeUtil.NowUs();
-
             try
             {
                 job.Invoke();
@@ -144,8 +144,8 @@ public class JobQueue
                 Console.WriteLine(ex.ToString());
             }
 
-            // 룸 부하 측정 (작업 단위)
-            _room.RecordJobExecuted(TimeUtil.NowUs() - startUs);
+            // [DISCARDED] 다중 샤드 리밸런서 작업 부하 측정 전용 — 단일 룸 P2P 리슨 서버 전환으로 미사용
+            // _room.RecordJobExecuted(TimeUtil.NowUs() - startUs);
         }
 
         // _maxProcessCnt 소진: 남은 작업이 잠기지 않도록 현재 소유 샤드에서 계속 처리하도록 재펌프

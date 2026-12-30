@@ -1,4 +1,4 @@
-﻿using Protocol;
+﻿using System;
 using Server;
 using TMPro;
 using UnityEngine;
@@ -20,6 +20,8 @@ public class LobbyCreator : MonoBehaviour
     [Header("Button")]
     [SerializeField] private Button _confirmButton;
 
+    private bool _isCreating;
+
     private void OnEnable()
     {
         Init();
@@ -32,6 +34,7 @@ public class LobbyCreator : MonoBehaviour
     {
         _passwordInput.onValueChanged.RemoveListener(CheckPassword);
         _confirmButton.onClick.RemoveListener(CreateLobby);
+        _isCreating = false;
     }
 
     public void Init()
@@ -39,6 +42,8 @@ public class LobbyCreator : MonoBehaviour
         _nameInput.text = "";
         _passwordInput.text = "";
         _icon.sprite = _publicSprite;
+        _isCreating = false;
+        if (_confirmButton != null) _confirmButton.interactable = true;
     }
 
     public void CheckPassword(string value)
@@ -49,28 +54,54 @@ public class LobbyCreator : MonoBehaviour
     /// <summary>Requests room creation with the current form values.</summary>
     public void CreateLobby()
     {
-        CreateRoomPacket packet = new()
-        {
-            RoomName = _nameInput.text,
-            RoomPassword = _passwordInput.text,
-        };
+        if (_isCreating) return;
 
-        RoleSelectionUI.RequestAdmission(() => SendCreateRequest(packet));
+        string roomName = _nameInput != null ? _nameInput.text : string.Empty;
+        string roomPassword = _passwordInput != null ? _passwordInput.text : string.Empty;
+
+        RoleSelectionUI.RequestAdmission(() => SendCreateRequest(roomName, roomPassword));
     }
 
-    private async void SendCreateRequest(CreateRoomPacket packet)
+    private async void SendCreateRequest(string roomName, string roomPassword)
     {
+        if (_isCreating) return;
+        _isCreating = true;
+
+        if (_confirmButton != null) _confirmButton.interactable = false;
+
         try
         {
-            if (ServerManager.Instance == null || !ServerManager.Instance.IsConnected)
-                throw new System.InvalidOperationException("The server is disconnected.");
-            await ServerManager.Instance.SendData(PacketSerializer.Serialize(packet));
-            if (this != null) gameObject.SetActive(false);
+            if (ServerManager.Instance == null)
+            {
+                throw new InvalidOperationException("ServerManager instance is missing.");
+            }
+
+            bool started = await ServerManager.Instance.StartHostingAsync(roomName, roomPassword);
+
+            if (!started)
+            {
+                RoleSelectionUI.CompleteAdmission(false);
+                return;
+            }
+
+            if (this != null)
+            {
+                gameObject.SetActive(false);
+            }
         }
-        catch (System.Exception exception)
+        catch (Exception exception)
         {
             RoleSelectionUI.CompleteAdmission(false);
             Debug.LogException(exception, this);
+        }
+        finally
+        {
+            _isCreating = false;
+
+            if (this != null && _confirmButton != null)
+            {
+                _confirmButton.interactable = true;
+            }
         }
     }
 }

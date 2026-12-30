@@ -6,7 +6,11 @@ public sealed class TimerManager
 
     private readonly Dictionary<long, TimerBase> _timers = new();
 
+#if NET6_0_OR_GREATER
     private readonly PriorityQueue<TimerBase, long> _queue = new();
+#else
+    private readonly MinPriorityQueue<TimerBase, long> _queue = new();
+#endif
 
     public TimerHandle Schedule<T>(
         long delayMs,

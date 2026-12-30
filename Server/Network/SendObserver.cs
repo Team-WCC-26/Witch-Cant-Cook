@@ -1,7 +1,3 @@
-using SuperSocket.Connection;
-using SuperSocket.Server.Abstractions;
-using SuperSocket.Server.Abstractions.Session;
-
 namespace Server;
 
 /// <summary>
@@ -11,7 +7,7 @@ namespace Server;
 public static class SendObserver
 {
     // 완료된 전송은 동기적으로 결과를 확정하고, 미완료 전송만 비동기 관찰한다
-    public static void Observe(ValueTask sendTask, IAppSession? session)
+    public static void Observe(ValueTask sendTask, Session? session)
     {
         if (sendTask.IsCompletedSuccessfully)
         {
@@ -23,7 +19,7 @@ public static class SendObserver
     }
 
     // 전송 실패 기록 + 세션 종료 요청 (세션 미바인딩 상태에서도 안전하다)
-    public static void ReportFailure(Exception exception, IAppSession? session)
+    public static void ReportFailure(Exception exception, Session? session)
     {
         try
         {
@@ -38,15 +34,18 @@ public static class SendObserver
     }
 
     // 세션 종료 요청 (이미 닫힌 세션/종료 실패는 무시)
-    public static async ValueTask CloseSessionAsync(IAppSession? session)
+    public static async ValueTask CloseSessionAsync(
+        Session? session,
+        TransportCloseReason reason = TransportCloseReason.LocalClosing,
+        string? debugMessage = null)
     {
         if (session == null) return;
 
         try
         {
-            if (session.State != SessionState.Closed)
+            if (!session.IsClosed)
             {
-                await session.CloseAsync(CloseReason.LocalClosing).ConfigureAwait(false);
+                await session.CloseAsync(reason, debugMessage).ConfigureAwait(false);
             }
         }
         catch (Exception)
@@ -55,7 +54,7 @@ public static class SendObserver
         }
     }
 
-    private static async Task ObserveCoreAsync(ValueTask sendTask, IAppSession? session)
+    private static async Task ObserveCoreAsync(ValueTask sendTask, Session? session)
     {
         try
         {

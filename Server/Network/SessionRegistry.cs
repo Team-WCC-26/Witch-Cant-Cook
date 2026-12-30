@@ -2,9 +2,6 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using MemoryPack;
 using Protocol;
-using SuperSocket.Connection;
-using SuperSocket.Server.Abstractions;
-using SuperSocket.Server.Abstractions.Session;
 
 namespace Server;
 
@@ -31,7 +28,9 @@ public class SessionRecord
 
     public Player Player { get; init; } = null!;
     public Room? Room { get; set; }
-    public string? TokenHash { get; init; }     // 토큰 SHA-256 해시 (원문은 저장/로그하지 않는다)
+    public ulong RemotePlatformId { get; init; } // 플랫폼 검증 식별자 (Steam SDR CSteamID, 미사용/로컬 0)
+    public bool IsLocalLoopback { get; init; }   // 호스트 로컬 루프백 세션 여부 (원격 피어의 루프백 토큰 탈취 차단)
+    public string? TokenHash { get; init; }      // 토큰 SHA-256 해시 (원문은 저장/로그하지 않는다)
     public long TokenExpiresAtMs { get; set; }  // UTC Unix ms (Detached 전환마다 유예 시간으로 갱신)
     public Session? Session { get; set; }       // 현재 바인딩 세션
     public Session? NewSession { get; set; }    // Rebinding 진행 중인 신세션
@@ -93,13 +92,29 @@ public class SessionRegistry
     {
         _sweepTimer?.Dispose();
         _sweepTimer = null;
+
+        // 재시작 시 잔류 세션/레코드가 남지 않도록 정리한다
+        foreach (var record in _recordsByPlayerId.Values)
+        {
+            lock (record.Lock)
+            {
+                record.State = SessionRecordState.Expired;
+                record.Session = null;
+                record.NewSession = null;
+                record.SnapshotPayload = null;
+            }
+        }
+
+        _sessions.Clear();
+        _recordsByPlayerId.Clear();
+        _recordsByTokenHash.Clear();
     }
 
     // === 세션 연결: 하트비트 타임아웃 감시 대상에 등록한다 (레코드 유무와 무관) ===
     public void OnConnected(Session session)
     {
         // 연결 직후 무응답 오판정을 막기 위해 수신 시각을 초기화한다
-        session.LastReceivedAtMs = Environment.TickCount64;
+        session.LastReceivedAtMs = TimeUtil.NowMs();
 
         _sessions[session.SessionID] = session;
     }
@@ -121,7 +136,7 @@ public class SessionRegistry
         if (session.Phase != SessionPhase.Handshaking) return;
         if (session.BoundRecord != null) return;
         if (session.Superseded) return;
-        if (session.State == SessionState.Closed) return;
+        if (session.IsClosed) return;
 
         session.Negotiated = true;
 
@@ -134,7 +149,8 @@ public class SessionRegistry
 
         // 256bit 재접속 토큰 발급: 원문은 응답으로 1회 전달하고 서버는 해시만 보관한다
         // (해시는 재요청 시 클라가 보내는 토큰 문자열과 동일한 기준으로 계산한다)
-        byte[] tokenBytes = RandomNumberGenerator.GetBytes(32);
+        byte[] tokenBytes = new byte[32];
+        RandomNumberGenerator.Fill(tokenBytes);
         string token = Base64UrlEncode(tokenBytes);
         string tokenHash = Sha256Hex(System.Text.Encoding.UTF8.GetBytes(token));
 
@@ -213,7 +229,7 @@ public class SessionRegistry
             // 참가 작업 실행 전/중 경합에서 잘못 만료되면 정리 대상이 상실되어
             // 플레이어가 룸에 영구 잔류한다. 무조건 유예를 시작하고 룸 확정/회수는
             // 샤드 작업(아래 보정 job)과 스윕 만료 정리가 담당한다.
-            BeginGrace(record, Environment.TickCount64);
+            BeginGrace(record, TimeUtil.NowMs());
 
             generation = session.BindingGeneration;
         }
@@ -248,6 +264,15 @@ public class SessionRegistry
         string tokenHash = Sha256Hex(System.Text.Encoding.UTF8.GetBytes(packet.ReconnectToken));
 
         if (!_recordsByTokenHash.TryGetValue(tokenHash, out SessionRecord? record))
+        {
+            SendReconnectReject(session, ReconnectFailureReason.InvalidToken);
+            return;
+        }
+
+        // 플랫폼 ID 또는 루프백 경계 불일치 차단 (타 계정/원격 피어의 루프백 토큰 탈취 방지)
+        if (record.IsLocalLoopback != session.Connection.IsLocalLoopback
+            || ((record.RemotePlatformId != 0 || session.Connection.RemotePlatformId != 0)
+                && session.Connection.RemotePlatformId != record.RemotePlatformId))
         {
             SendReconnectReject(session, ReconnectFailureReason.InvalidToken);
             return;
@@ -309,7 +334,7 @@ public class SessionRegistry
                     }
 
                     // 재생 이벤트 필터 기준 시각을 구세션의 마지막 수신 시각으로 맞춰 침묵 구간 이벤트를 보존한다
-                    long activeNowMs = Environment.TickCount64;
+                    long activeNowMs = TimeUtil.NowMs();
                     record.DetachedAtMs = (supersededSession != null && supersededSession.LastReceivedAtMs > 0)
                         ? supersededSession.LastReceivedAtMs
                         : activeNowMs;
@@ -506,7 +531,7 @@ public class SessionRegistry
                         // 룸 캡처 실패(참가 작업 실행 전/경합): 레코드를 제거하지 않고 유예 상태로 둔다
                         // (레코드 제거로 스윕 fallback을 잃어 플레이어가 룸에 영구 잔류하는 것을 막는다.
                         //  스윕 유예 만료가 실행 시점 Player.Room 재조회 정리 + 토큰 만료를 보장한다)
-                        BeginGrace(record, Environment.TickCount64);
+                        BeginGrace(record, TimeUtil.NowMs());
                     }
 
                     owned = true;
@@ -562,6 +587,8 @@ public class SessionRegistry
         {
             Player = player,
             Room = null,
+            RemotePlatformId = session.Connection.RemotePlatformId,
+            IsLocalLoopback = session.Connection.IsLocalLoopback,
             TokenHash = tokenHash,
             TokenExpiresAtMs = tokenExpiresAtMs,
             Session = session,
@@ -702,7 +729,7 @@ public class SessionRegistry
                     }
 
                     record.State = SessionRecordState.Syncing;
-                    record.SyncStartedAtMs = Environment.TickCount64;
+                    record.SyncStartedAtMs = TimeUtil.NowMs();
                     record.BindingGeneration++;
                     generation = record.BindingGeneration;
                     record.SnapshotId = Interlocked.Increment(ref _nextSnapshotId);
@@ -756,7 +783,7 @@ public class SessionRegistry
             }
 
             // 전송은 세션이 아직 열려 있을 때만 한다
-            if (newSession.State == SessionState.Closed) return;
+            if (newSession.IsClosed) return;
 
             SendReconnectAccepted(newSession, record, generation, snapshotId, room.Id);
 
@@ -817,7 +844,7 @@ public class SessionRegistry
 
     private void SweepCore()
     {
-        long now = Environment.TickCount64;
+        long now = TimeUtil.NowMs();
 
         List<Session>? sessionsToClose = null;
         List<(Room Room, Player Player, int Generation)>? finalCleanups = null;
@@ -830,7 +857,7 @@ public class SessionRegistry
         {
             foreach (var session in _sessions.Values)
             {
-                if (session.State == SessionState.Closed) continue;
+                if (session.IsClosed) continue;
 
                 if (now - session.LastReceivedAtMs > EffectiveHeartbeatTimeoutMs(session))
                 {
@@ -852,7 +879,7 @@ public class SessionRegistry
                     {
                         Session? session = record.Session;
 
-                        if (session == null || session.State == SessionState.Closed)
+                        if (session == null || session.IsClosed)
                         {
                             // 소유 세션이 없거나 닫혔는데 종료 이벤트가 레코드 전이를 못 했다
                             // (Hello/종료 경합 등): Detached로 전환해 유예/정리 경로로 보낸다
@@ -1020,10 +1047,27 @@ public class SessionRegistry
         session.Player.SendControl(PacketSerializer.Serialize(packet, true));
     }
 
-    // 토큰 해시 (SHA-256 hex). 원문은 저장/로그하지 않는다.
+    // 토큰 해시 (SHA-256 대문자 hex). 원문은 저장/로그하지 않는다.
     private static string Sha256Hex(byte[] data)
     {
+#if NET5_0_OR_GREATER
         return Convert.ToHexString(SHA256.HashData(data));
+#else
+        using SHA256 sha = SHA256.Create();
+        byte[] hash = sha.ComputeHash(data);
+
+        const string HexChars = "0123456789ABCDEF";
+        char[] chars = new char[hash.Length * 2];
+
+        for (int i = 0; i < hash.Length; i++)
+        {
+            byte b = hash[i];
+            chars[i * 2] = HexChars[b >> 4];
+            chars[i * 2 + 1] = HexChars[b & 0x0F];
+        }
+
+        return new string(chars);
+#endif
     }
 
     private static string Base64UrlEncode(byte[] data)

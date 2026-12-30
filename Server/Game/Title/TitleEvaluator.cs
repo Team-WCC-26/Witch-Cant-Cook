@@ -81,11 +81,10 @@ public static class TitleEvaluator
 
         foreach (var player in players)
         {
-            Player? opponent = FindOpponent(players, player);
-
             foreach (var title in TitleDatabase.Titles)
             {
-                Candidate? candidate = EvaluateCandidate(player, title, opponent);
+                float? maxOpponentValue = FindMaxOpponentStat(players, player, title.StatType);
+                Candidate? candidate = EvaluateCandidate(player, title, maxOpponentValue);
 
                 if (candidate != null) candidates.Add(candidate);
             }
@@ -95,16 +94,15 @@ public static class TitleEvaluator
     }
 
     // 한 플레이어의 칭호 조건 평가 후보를 만든다 (조건을 만족하지 않으면 null)
-    private static Candidate? EvaluateCandidate(Player player, TitleDefinition title, Player? opponent)
+    private static Candidate? EvaluateCandidate(Player player, TitleDefinition title, float? maxOpponentValue)
     {
         float statValue = player.TitleStat.Get(title.StatType);
-        float? opponentValue = (opponent != null) ? opponent.TitleStat.Get(title.StatType) : null;
 
         switch (title.ConditionType)
         {
             case TitleConditionType.Max:
-                // 상대 비교형: 내 수치 > 0 이고 상대보다 엄격히 커야 한다 (상대가 없으면 후보 없음)
-                if (statValue <= 0f || opponentValue == null || statValue <= opponentValue.Value) return null;
+                // 상대 비교형: 내 수치 > 0 이고 모든 다른 플레이어의 최댓값보다 엄격히 커야 한다 (상대가 없으면 후보 없음)
+                if (statValue <= 0f || maxOpponentValue == null || statValue <= maxOpponentValue.Value) return null;
                 break;
 
             case TitleConditionType.Range:
@@ -121,8 +119,8 @@ public static class TitleEvaluator
 
         if (title.IsComparison)
         {
-            // Max(상대 비교형) 보정: 상대와의 차이 비율만큼 점수를 증폭한다
-            float differenceRatio = (statValue - opponentValue!.Value) / MathF.Max(statValue, 1f);
+            // Max(상대 비교형) 보정: 2위(다른 플레이어 최댓값)와의 차이 비율만큼 점수를 증폭한다
+            float differenceRatio = (statValue - maxOpponentValue!.Value) / MathF.Max(statValue, 1f);
 
             finalScore = valueScore * (TitleDatabase.Config.ComparisonBaseMultiplier
                 + differenceRatio * TitleDatabase.Config.ComparisonDifferenceMultiplier);
@@ -161,14 +159,23 @@ public static class TitleEvaluator
         return random.Next(2) == 0; // 완전 동점은 랜덤으로 결정
     }
 
-    // 비교 상대를 찾는다 (혼자 플레이하면 null)
-    private static Player? FindOpponent(IReadOnlyList<Player> players, Player player)
+    // 자신을 제외한 모든 상대 플레이어 중 해당 스탯의 최댓값을 찾는다 (2인에서는 단일 상대, 3인 이상에서는 최고 기록 상대, 혼자면 null)
+    private static float? FindMaxOpponentStat(IReadOnlyList<Player> players, Player player, TitleStatType statType)
     {
+        float? maxValue = null;
+
         foreach (var other in players)
         {
-            if (!ReferenceEquals(other, player)) return other;
+            if (ReferenceEquals(other, player)) continue;
+
+            float value = other.TitleStat.Get(statType);
+
+            if (maxValue == null || value > maxValue.Value)
+            {
+                maxValue = value;
+            }
         }
 
-        return null;
+        return maxValue;
     }
 }

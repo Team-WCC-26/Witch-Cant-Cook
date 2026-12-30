@@ -4,13 +4,28 @@ namespace Server;
 
 public class Room
 {
+    private sealed class RoomMeta
+    {
+        public string Name { get; }
+        public string Password { get; }
+
+        public RoomMeta(string name, string password)
+        {
+            Name = name;
+            Password = password;
+        }
+    }
+
+    private RoomMeta _meta;
+
     public string Id { get; }
-    public string Name { get; }
-    public string Password { get; }
+    public string Name => Volatile.Read(ref _meta).Name;
+    public string Password => Volatile.Read(ref _meta).Password;
 
     public IReadOnlyList<Player> Players => _players;
     private readonly List<Player> _players = new();
-    public readonly int MaxPlayerCount = 2;
+    public int MaxPlayerCount { get; }
+    public int DoorRequiredPlayerCount { get; }
 
     public IReadOnlyDictionary<long, Entity> Entities => _entities;
     private readonly Dictionary<long, Entity> _entities = new();
@@ -69,15 +84,15 @@ public class Room
     public TimerManager TimerManager => _timerManager;
     private TimerManager _timerManager = new();
 
-    // === 부하 측정 (소유 샤드 스레드 단일 작성자, 리밸런서는 근사 읽기) ===
-    public long TickCostEmaUs => Volatile.Read(ref _tickCostEmaUs);
-    private long _tickCostEmaUs = 0; // Room.Tick 비용 EMA (μs)
-
-    public long JobCostEmaUs => Volatile.Read(ref _jobCostEmaUs);
-    private long _jobCostEmaUs = 0; // 작업 1개당 비용 EMA (μs)
-
-    public long JobCount => Volatile.Read(ref _jobCount);
-    private long _jobCount = 0; // 누적 실행 작업 수
+    // [DISCARDED] 다중 샤드 리밸런서 룸 부하 측정 전용 — 단일 룸 P2P 리슨 서버 전환으로 미사용
+    // public long TickCostEmaUs => Volatile.Read(ref _tickCostEmaUs);
+    // private long _tickCostEmaUs = 0; // Room.Tick 비용 EMA (μs)
+    //
+    // public long JobCostEmaUs => Volatile.Read(ref _jobCostEmaUs);
+    // private long _jobCostEmaUs = 0; // 작업 1개당 비용 EMA (μs)
+    //
+    // public long JobCount => Volatile.Read(ref _jobCount);
+    // private long _jobCount = 0; // 누적 실행 작업 수
 
     private const long StagePlayTimeMs = 4 * 60 * 1000;
 
@@ -114,15 +129,33 @@ public class Room
     // 룸 고정 퇴장 트리거 (룸 수명 엔티티: 스테이지별 생성/정리 대상에서 제외되고 Init에서 1회 등록한다)
     private LeaveRoomTrigger? _leaveRoomTrigger;
 
-    public Room(string id, string name, string password)
+    public Room(
+        string id,
+        string name,
+        string password,
+        int maxPlayerCount = P2PServerConfig.DefaultMaxPlayers,
+        int? doorRequiredPlayers = null)
     {
         Id = id;
-        Name = name;
-        Password = password;
+        _meta = new RoomMeta(name ?? string.Empty, password ?? string.Empty);
+        MaxPlayerCount = Math.Clamp(
+            maxPlayerCount,
+            P2PServerConfig.MinSupportedPlayers,
+            P2PServerConfig.MaxSupportedPlayers);
+        DoorRequiredPlayerCount = Math.Clamp(
+            doorRequiredPlayers ?? MaxPlayerCount,
+            1,
+            MaxPlayerCount);
 
         _jobQueue = new(this);
         _ingredientSpawner = new(this, _timerManager, 2000);
         _dishManager = new(this, _timerManager);
+    }
+
+    // 호스트가 자동 생성된 빈 룸의 이름/비밀번호를 설정할 때 사용한다 (불변 스냅샷 교체로 타 스레드 읽기 안전)
+    public void UpdateRoomInfo(string name, string password)
+    {
+        Volatile.Write(ref _meta, new RoomMeta(name ?? string.Empty, password ?? string.Empty));
     }
 
     public void Init()
@@ -142,8 +175,8 @@ public class Room
 
         _doors.Clear();
 
-        _doors[DoorId.Lobby] = new(DoorId.Lobby, 2, 3, _timerManager, HandleDoorOpened);
-        _doors[DoorId.Kitchen] = new(DoorId.Kitchen, 2, 3, _timerManager, HandleDoorOpened);
+        _doors[DoorId.Lobby] = new(DoorId.Lobby, DoorRequiredPlayerCount, 3, _timerManager, HandleDoorOpened);
+        _doors[DoorId.Kitchen] = new(DoorId.Kitchen, DoorRequiredPlayerCount, 3, _timerManager, HandleDoorOpened);
 
         if (!SetStage(_stage))
         {
@@ -274,34 +307,35 @@ public class Room
 
     public void InitShard(Shard shard) => _jobQueue.InitShard(shard);
 
-    // 마이그레이션 시작 (소스 샤드 스레드의 마이그레이션 작업 M 내부에서 호출)
-    public void BeginMigration(Shard target) => _jobQueue.BeginMigration(target);
-
-    public Shard GetShard()
+    public Shard? GetShard()
     {
-        return _jobQueue.CurrentShard!;
+        return _jobQueue.CurrentShard;
     }
 
-    // 마지막 재배치 시각 (리밸런서가 기록, 룸 단위 재배치 쿨다운용)
-    public long LastMovedAtMs { get; private set; }
-
-    public void MarkMoved() => LastMovedAtMs = TimeUtil.NowMs();
-
-    // 룸 소멸 표시 (RoomManager.RemoveRoom에서만 호출 - 이후 실행되는 샤드 등록 job이 등록하지 않도록)
+    // 룸 소멸 표시 (RoomManager.RemoveRoom에서만 호출 - 이후 실행되는 게임 루프 등록 job이 등록하지 않도록)
     public void MarkDestroyed() => _destroyed = true;
 
-    // 샤드 루프가 Room.Tick 하나를 실행한 뒤 호출 (소유 샤드 스레드 전용)
-    public void RecordTickCost(long costUs)
-    {
-        _tickCostEmaUs += (long)((costUs - _tickCostEmaUs) * ShardBalanceConfig.EmaAlpha);
-    }
-
-    // JobQueue가 작업 하나를 실행한 뒤 호출 (소유 샤드 스레드 전용)
-    public void RecordJobExecuted(long costUs)
-    {
-        _jobCostEmaUs += (long)((costUs - _jobCostEmaUs) * ShardBalanceConfig.EmaAlpha);
-        _jobCount++;
-    }
+    // [DISCARDED] 다중 샤드 마이그레이션/리밸런서 전용 — 단일 룸 P2P 리슨 서버 전환으로 미사용
+    // // 마이그레이션 시작 (소스 샤드 스레드의 마이그레이션 작업 M 내부에서 호출)
+    // public void BeginMigration(Shard target) => _jobQueue.BeginMigration(target);
+    //
+    // // 마지막 재배치 시각 (리밸런서가 기록, 룸 단위 재배치 쿨다운용)
+    // public long LastMovedAtMs { get; private set; }
+    //
+    // public void MarkMoved() => LastMovedAtMs = TimeUtil.NowMs();
+    //
+    // // 샤드 루프가 Room.Tick 하나를 실행한 뒤 호출 (소유 샤드 스레드 전용)
+    // public void RecordTickCost(long costUs)
+    // {
+    //     _tickCostEmaUs += (long)((costUs - _tickCostEmaUs) * ShardBalanceConfig.EmaAlpha);
+    // }
+    //
+    // // JobQueue가 작업 하나를 실행한 뒤 호출 (소유 샤드 스레드 전용)
+    // public void RecordJobExecuted(long costUs)
+    // {
+    //     _jobCostEmaUs += (long)((costUs - _jobCostEmaUs) * ShardBalanceConfig.EmaAlpha);
+    //     _jobCount++;
+    // }
 
     public void MakeDirty(Entity entity)
     {
@@ -459,6 +493,12 @@ public class Room
         if (player.Parent is CookingTool cookingTool)
         {
             cookingTool.RemovePlayer(player);
+        }
+
+        // 문 상호작용 중 퇴장한 플레이어의 잔류 상호작용 상태를 정리한다
+        foreach (var door in _doors.Values)
+        {
+            door.EndInteract(player.PlayerId);
         }
 
         if (--_playerCnt <= 0)
@@ -637,7 +677,7 @@ public class Room
     // 재접속 스위치와 무관하게 항상 기록한다 (비용 미미, 소비는 스냅샷 생성 시점에만 발생)
     public void RecordReplayEvent(ReplayEventSnapshot replayEvent)
     {
-        replayEvent.RecordedAtMs = Environment.TickCount64;
+        replayEvent.RecordedAtMs = TimeUtil.NowMs();
 
         // 링버퍼 상한 초과분은 가장 오래된 것부터 폐기한다 (유예 최대 120초 분량 커버)
         if (_replayEvents.Count >= ReplayEventCapacity)

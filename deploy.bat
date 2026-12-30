@@ -1,195 +1,116 @@
 @echo off
 setlocal
 
+pushd "%~dp0"
+
+set "NO_PAUSE=0"
+if /I "%~1"=="--no-pause" set "NO_PAUSE=1"
+
 set "PROTOCOL_PROJECT=.\Protocol\Protocol.csproj"
-set "PROTOCOL_DLL=.\Protocol\bin\Debug\netstandard2.1\Protocol.dll"
-set "UNITY_DLL=.\Assets\Plugins\Protocol.dll"
+set "PROTOCOL_DLL=.\Protocol\bin\Release\netstandard2.1\Protocol.dll"
+set "UNITY_PROTOCOL_DLL=.\Assets\Plugins\Protocol.dll"
 
 set "SERVER_PROJECT=.\Server\Server.csproj"
-set "PUBLISH=.\publish"
-
-set "SSH_HOST=wcc-server"
-set "SERVER_PATH=/opt/witch-cant-cook"
-set "TEMP_SERVER_PATH=/tmp/wcc-deploy"
-set "SERVICE=witch-cant-cook"
+set "SERVER_DLL=.\Server\bin\Release\netstandard2.1\Server.dll"
+set "UNITY_SERVER_DIR=.\Assets\Plugins\Server"
+set "UNITY_SERVER_DLL=.\Assets\Plugins\Server\Server.dll"
 
 echo.
 echo ========================================
-echo Witch-Cant-Cook Deployment
+echo Witch-Cant-Cook P2P Plugin Sync
 echo ========================================
 echo.
 
-echo [1/7] Building Protocol...
-dotnet build "%PROTOCOL_PROJECT%" -c Debug
+echo [1/4] Building Protocol (Release, netstandard2.1)...
+dotnet build "%PROTOCOL_PROJECT%" -c Release -f netstandard2.1
 
 if errorlevel 1 (
     echo.
     echo [FAIL] Protocol build failed.
-    pause
-    exit /b 1
+    goto :fail
 )
 
 echo.
-echo [2/7] Updating Unity Protocol.dll...
-copy /Y "%PROTOCOL_DLL%" "%UNITY_DLL%"
+echo [2/4] Building Server (Release, netstandard2.1)...
+dotnet build "%SERVER_PROJECT%" -c Release -f netstandard2.1
 
 if errorlevel 1 (
     echo.
-    echo [FAIL] Failed to update Unity Protocol.dll.
-    pause
-    exit /b 1
+    echo [FAIL] Server build failed.
+    goto :fail
 )
 
 echo.
-echo [3/7] Publishing server...
+echo [3/4] Syncing DLLs to Unity Assets\Plugins...
 
-if exist "%PUBLISH%" (
-    rmdir /s /q "%PUBLISH%"
+if not exist "%PROTOCOL_DLL%" (
+    echo.
+    echo [FAIL] Protocol.dll not found: %PROTOCOL_DLL%
+    goto :fail
 )
 
-dotnet publish "%SERVER_PROJECT%" -c Release -r linux-x64 --self-contained false -o "%PUBLISH%"
+if not exist "%SERVER_DLL%" (
+    echo.
+    echo [FAIL] Server.dll not found: %SERVER_DLL%
+    goto :fail
+)
 
+if not exist "%UNITY_SERVER_DIR%" (
+    mkdir "%UNITY_SERVER_DIR%"
+)
+
+copy /Y "%PROTOCOL_DLL%" "%UNITY_PROTOCOL_DLL%"
 if errorlevel 1 (
     echo.
-    echo [FAIL] Server publish failed.
-    pause
-    exit /b 1
+    echo [FAIL] Failed to copy Protocol.dll.
+    goto :fail
 )
 
-echo.
-echo [4/7] Verifying local publish...
-
-if not exist "%PUBLISH%\Server.dll" (
-    echo.
-    echo [FAIL] Server.dll not found in publish directory.
-    pause
-    exit /b 1
-)
-
-if not exist "%PUBLISH%\Protocol.dll" (
-    echo.
-    echo [FAIL] Protocol.dll not found in publish directory.
-    pause
-    exit /b 1
-)
-
-for /f "tokens=*" %%H in ('certutil -hashfile "%PUBLISH%\Server.dll" SHA256 ^| findstr /r /v "^SHA256 CertUtil"') do set "LOCAL_SERVER_HASH=%%H"
-for /f "tokens=*" %%H in ('certutil -hashfile "%PUBLISH%\Protocol.dll" SHA256 ^| findstr /r /v "^SHA256 CertUtil"') do set "LOCAL_PROTOCOL_HASH=%%H"
-
-echo Local Server.dll:
-echo %LOCAL_SERVER_HASH%
-
-echo.
-echo Local Protocol.dll:
-echo %LOCAL_PROTOCOL_HASH%
-
-echo.
-echo [5/7] Uploading server to VPS...
-
-ssh %SSH_HOST% "rm -rf %TEMP_SERVER_PATH% && mkdir -p %TEMP_SERVER_PATH%"
-
+copy /Y "%SERVER_DLL%" "%UNITY_SERVER_DLL%"
 if errorlevel 1 (
     echo.
-    echo [FAIL] Failed to prepare server temporary directory.
-    pause
-    exit /b 1
-)
-
-scp -r "%PUBLISH%\*" %SSH_HOST%:%TEMP_SERVER_PATH%/
-
-if errorlevel 1 (
-    echo.
-    echo [FAIL] Upload failed.
-    ssh %SSH_HOST% "rm -rf %TEMP_SERVER_PATH%"
-    pause
-    exit /b 1
+    echo [FAIL] Failed to copy Server.dll.
+    goto :fail
 )
 
 echo.
-echo [6/7] Applying files and verifying...
+echo [4/4] Verifying SHA256 hashes...
 
-ssh %SSH_HOST% "cp -f %TEMP_SERVER_PATH%/* %SERVER_PATH%/"
+for /f "tokens=*" %%H in ('certutil -hashfile "%PROTOCOL_DLL%" SHA256 ^| findstr /r /v "^SHA256 CertUtil"') do set "SRC_PROTOCOL_HASH=%%H"
+for /f "tokens=*" %%H in ('certutil -hashfile "%UNITY_PROTOCOL_DLL%" SHA256 ^| findstr /r /v "^SHA256 CertUtil"') do set "DST_PROTOCOL_HASH=%%H"
 
-if errorlevel 1 (
-    echo.
-    echo [FAIL] Failed to apply files to server.
-    ssh %SSH_HOST% "rm -rf %TEMP_SERVER_PATH%"
-    pause
-    exit /b 1
-)
+for /f "tokens=*" %%H in ('certutil -hashfile "%SERVER_DLL%" SHA256 ^| findstr /r /v "^SHA256 CertUtil"') do set "SRC_SERVER_HASH=%%H"
+for /f "tokens=*" %%H in ('certutil -hashfile "%UNITY_SERVER_DLL%" SHA256 ^| findstr /r /v "^SHA256 CertUtil"') do set "DST_SERVER_HASH=%%H"
 
-for /f "tokens=*" %%H in ('ssh %SSH_HOST% "sha256sum %SERVER_PATH%/Server.dll"') do set "REMOTE_SERVER_RESULT=%%H"
-for /f "tokens=*" %%H in ('ssh %SSH_HOST% "sha256sum %SERVER_PATH%/Protocol.dll"') do set "REMOTE_PROTOCOL_RESULT=%%H"
-
-for /f "tokens=1" %%H in ("%REMOTE_SERVER_RESULT%") do set "REMOTE_SERVER_HASH=%%H"
-for /f "tokens=1" %%H in ("%REMOTE_PROTOCOL_RESULT%") do set "REMOTE_PROTOCOL_HASH=%%H"
-
-echo.
-echo Remote Server.dll:
-echo %REMOTE_SERVER_HASH%
-
-echo.
-echo Remote Protocol.dll:
-echo %REMOTE_PROTOCOL_HASH%
-
-echo.
-
-if /I not "%LOCAL_SERVER_HASH%"=="%REMOTE_SERVER_HASH%" (
-    echo [FAIL] Server.dll hash mismatch.
-    ssh %SSH_HOST% "rm -rf %TEMP_SERVER_PATH%"
-    pause
-    exit /b 1
-)
-
-if /I not "%LOCAL_PROTOCOL_HASH%"=="%REMOTE_PROTOCOL_HASH%" (
+if /I not "%SRC_PROTOCOL_HASH%"=="%DST_PROTOCOL_HASH%" (
     echo [FAIL] Protocol.dll hash mismatch.
-    ssh %SSH_HOST% "rm -rf %TEMP_SERVER_PATH%"
-    pause
-    exit /b 1
+    goto :fail
 )
 
-echo [OK] Server.dll hash matches.
-echo [OK] Protocol.dll hash matches.
-
-ssh %SSH_HOST% "rm -rf %TEMP_SERVER_PATH%"
-
-echo.
-echo [7/7] Restarting server...
-
-ssh %SSH_HOST% "sudo systemctl restart %SERVICE%"
-
-if errorlevel 1 (
-    echo.
-    echo [FAIL] Failed to restart systemd service.
-    pause
-    exit /b 1
+if /I not "%SRC_SERVER_HASH%"=="%DST_SERVER_HASH%" (
+    echo [FAIL] Server.dll hash mismatch.
+    goto :fail
 )
 
-ssh %SSH_HOST% "sudo systemctl is-active --quiet %SERVICE%"
-
-if errorlevel 1 (
-    echo.
-    echo [FAIL] Server is not running.
-    echo.
-    ssh %SSH_HOST% "sudo systemctl status %SERVICE% --no-pager"
-    pause
-    exit /b 1
-)
+echo [OK] Protocol.dll : %DST_PROTOCOL_HASH%
+echo [OK] Server.dll   : %DST_SERVER_HASH%
 
 echo.
 echo ========================================
-echo Deployment successful!
+echo Plugin sync successful!
 echo ========================================
 echo.
-echo Server.dll   : Updated and verified
-echo Protocol.dll : Updated and verified
-echo Service      : RUNNING
-echo VPS          : %SSH_HOST%
+echo Protocol.dll -^> %UNITY_PROTOCOL_DLL%
+echo Server.dll   -^> %UNITY_SERVER_DLL%
 echo.
 echo ========================================
 echo.
 
-rmdir /s /q "%PUBLISH%"
-
-pause
+popd
+if "%NO_PAUSE%"=="0" pause
 exit /b 0
+
+:fail
+popd
+if "%NO_PAUSE%"=="0" pause
+exit /b 1
