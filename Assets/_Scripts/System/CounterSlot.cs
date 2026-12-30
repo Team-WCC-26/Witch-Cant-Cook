@@ -35,7 +35,6 @@ public class CounterSlot : MonoBehaviour
         obj.transform.localPosition = Vector3.zero;
         obj.transform.localRotation = Quaternion.identity;
 
-        // TODO: ECS 시스템에 "조리 시작" 신호를 보내는 로직
         Debug.Log($"[CookingStation] {obj.name} 배치 완료");
     }
 
@@ -53,7 +52,6 @@ public class CounterSlot : MonoBehaviour
         isOccupied = false;
         attachedObject = null;
 
-        // TODO: ECS 시스템에 "조리 중단" 신호를 보내는 로직
         Debug.Log($"[CookingStation] {objToReturn.name} 제거됨");
 
         return objToReturn;

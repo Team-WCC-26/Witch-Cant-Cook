@@ -133,7 +133,7 @@ public class IngredientTraitExplode : IngredientTrait
             return;
         }
 
-        // 일반 재료 생성 경로를 사용해 데이터, NetworkID, 잡기/조리/ECS 등록을 유지한다.
+        // 일반 재료 생성 경로를 사용해 데이터, NetworkID, 잡기/조리 등록을 유지한다.
         Vector3 position = origin + Vector3.up * replacementHeightOffset;
         bridge.SendSpawnPacketToServer((int)replacementIngredient, (float3)position);
     }

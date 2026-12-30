@@ -117,7 +117,7 @@ public sealed class IngredientSpawnProcessor : MonoBehaviour
             Debug.LogError($"[SpawnSystem] Pool spawn failed. Key: {key}");
             return;
         }
-        // Preserve the former ECS consumer's GO initialization and registration order.
+        // Preserve GameObject initialization and registration order.
         FoodRecipeIdentity.Initialize(catchable, ingredient, recipe);
         if (isIngredient) reaction?.ResetForPool();
         if (catchable != null)
