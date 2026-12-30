@@ -23,6 +23,9 @@ public sealed class LobbyHudUI : UIBase
     [SerializeField] private Button confirmReturnButton;
     [SerializeField] private Button cancelReturnButton;
     private static LobbyHudUI modalOwner;
+    internal static LobbyHudUI Active { get; private set; }
+    internal static bool Confirming => modalOwner != null;
+    internal bool CanReturn => session != null && session.Lobby.IsActive && !RoomTitleReturn.IsRunning;
     public static bool IsInputBlocked => modalOwner != null || RoleSelectionUI.BlocksInput || RoomTitleReturn.IsRunning;
     private bool returningToTitle;
     private RoomHudSession session;
@@ -30,6 +33,7 @@ public sealed class LobbyHudUI : UIBase
 
     private void OnEnable()
     {
+        Active = this;
         session = RoomHudSession.Instance;
         session.Changed += Refresh;
         if (codeVisibilityButton != null) codeVisibilityButton.onClick.AddListener(ToggleCode);
@@ -44,6 +48,7 @@ public sealed class LobbyHudUI : UIBase
 
     private void OnDisable()
     {
+        if (Active == this) Active = null;
         if (session != null) session.Changed -= Refresh;
         if (codeVisibilityButton != null) codeVisibilityButton.onClick.RemoveListener(ToggleCode);
         if (confirmReturnButton != null) confirmReturnButton.onClick.RemoveListener(ConfirmReturn);
@@ -66,11 +71,7 @@ public sealed class LobbyHudUI : UIBase
             else if (keyboard.spaceKey.wasPressedThisFrame) ConfirmReturn();
             return;
         }
-        if (keyboard.escapeKey.wasPressedThisFrame)
-        {
-            ShowReturnConfirmation();
-            return;
-        }
+        if (SettingsUI.BlocksInput) return;
         if (keyboard.qKey.wasPressedThisFrame)
         {
             var selected = UnityEngine.EventSystems.EventSystem.current?.currentSelectedGameObject;
@@ -101,7 +102,7 @@ public sealed class LobbyHudUI : UIBase
         button.navigation = navigation;
     }
 
-    private void ShowReturnConfirmation()
+    internal void ShowReturnConfirmation()
     {
         if (RoomTitleReturn.IsRunning || returningToTitle || modalOwner != null || returnConfirmation == null ||
             session == null || !session.Lobby.IsActive) return;

@@ -39,6 +39,7 @@ public sealed class SoundManager : MonoBehaviour
         public Transform FollowTarget;
         public bool HasFollowTarget;
         public bool IsBgm;
+        public float BaseVolume;
         public int Id;
     }
 
@@ -197,6 +198,8 @@ public sealed class SoundManager : MonoBehaviour
         if (voice == null) return default;
         sound.ApplyTo(voice.Source);
         if ((int)sound.Id >= 200) voice.Source.volume *= Mathf.Clamp01(sfxVolume);
+        voice.BaseVolume = voice.Source.volume;
+        voice.Source.volume *= GameSettings.Gain((int)sound.Id < 200);
         voice.FollowTarget = followTarget;
         voice.HasFollowTarget = followTarget != null;
         voice.Source.transform.position = followTarget != null ? followTarget.position : pos;
@@ -213,6 +216,13 @@ public sealed class SoundManager : MonoBehaviour
         }
         while (FindVoice(nextId) != null || pendingSounds.Exists(pending => pending.Id == nextId));
         return nextId;
+    }
+
+    internal void RefreshVolumes()
+    {
+        foreach (Voice voice in voices)
+            if (voice.Id != 0 && voice.Source != null)
+                voice.Source.volume = voice.BaseVolume * GameSettings.Gain(voice.IsBgm);
     }
 
     private void LoadBgm()

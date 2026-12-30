@@ -80,6 +80,7 @@ public sealed class CostumeMirror : MonoBehaviour
     #region Unity Callbacks
     private void Update()
     {
+        if (SettingsUI.BlocksInput && player != null) return;
         if (player == null || Keyboard.current?.escapeKey.wasPressedThisFrame == true)
             Close();
         else if (Keyboard.current?.enterKey.wasPressedThisFrame == true ||
@@ -328,7 +329,7 @@ public sealed class CostumeMirror : MonoBehaviour
         Close();
     }
 
-    private void Close()
+    internal void Close()
     {
         lastClosedFrame = Time.frameCount;
         gameObject.SetActive(false);

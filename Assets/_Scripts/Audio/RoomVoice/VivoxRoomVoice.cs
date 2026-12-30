@@ -9,12 +9,37 @@ internal sealed class VivoxRoomVoice
 {
     #region State
 
-    // 75% of Vivox's [-50, 50] input control range. SDK default (0) is the midpoint.
-    private const int InputVolume = 25;
     private const float RetryDelay = 5f;
 
     private readonly Func<string> getRoomCode;
     private IVivoxService service;
+    internal static IVivoxService Connected { get; private set; }
+    internal static bool Testing { get; set; }
+
+    private static bool? inputMuted;
+
+    internal static void ApplyMicrophone()
+    {
+        if (Connected == null || !Connected.IsLoggedIn) return;
+        bool muted = Testing || GameSettings.PushToTalk &&
+            (!Application.isFocused || UnityEngine.InputSystem.Keyboard.current?.mKey.isPressed != true);
+        if (inputMuted == muted) return;
+        if (muted) Connected.MuteInputDevice();
+        else Connected.UnmuteInputDevice();
+        inputMuted = muted;
+    }
+
+    internal static void ApplyVolume()
+    {
+        if (Connected == null || !Connected.IsLoggedIn) return;
+        float gain = GameSettings.Get(GameSettings.Option.Master) * GameSettings.Get(GameSettings.Option.Voice) / 10000f;
+        if (gain == 0) Connected.MuteOutputDevice();
+        else
+        {
+            Connected.SetOutputDeviceVolume(Mathf.RoundToInt(50 * (gain - 1)));
+            Connected.UnmuteOutputDevice();
+        }
+    }
     private string joinedRoom = "";
     private string appliedRoom = "";
     private string requestedRoom = "";
@@ -31,6 +56,7 @@ internal sealed class VivoxRoomVoice
     internal void Tick()
     {
         if (stopped) return;
+        ApplyMicrophone();
 
         string room = getRoomCode();
         if (requestedRoom != room)
@@ -46,6 +72,7 @@ internal sealed class VivoxRoomVoice
 
     internal void Stop()
     {
+        Connected = null;
         stopped = true;
         if (!reconciling) Reconcile("");
     }
@@ -57,6 +84,7 @@ internal sealed class VivoxRoomVoice
         {
             if (!string.IsNullOrEmpty(joinedRoom))
             {
+                Connected = null;
                 service.MuteInputDevice();
                 string oldChannel = GetChannelName(joinedRoom);
                 if (service.IsLoggedIn && service.ActiveChannels.ContainsKey(oldChannel))
@@ -87,13 +115,16 @@ internal sealed class VivoxRoomVoice
             if (!IsCurrentRoom(room)) return;
 
             service.MuteInputDevice();
-            service.SetInputDeviceVolume(InputVolume);
             string channel = GetChannelName(room);
             joinedRoom = room;
             await service.JoinGroupChannelAsync(channel, ChatCapability.AudioOnly);
             if (!IsCurrentRoom(room)) return;
 
-            service.UnmuteInputDevice();
+            inputMuted = null;
+            Connected = service;
+            SettingsVoice.RestoreDevices(service);
+            ApplyVolume();
+            ApplyMicrophone();
             appliedRoom = room;
         }
         catch (Exception exception)
@@ -123,12 +154,16 @@ internal sealed class VivoxRoomVoice
 
     private bool IsCurrentRoom(string room) => !stopped && getRoomCode() == room;
 
-    private void OnConnectionLost() => appliedRoom = "";
+    private void OnConnectionLost()
+    {
+        Connected = null;
+        appliedRoom = "";
+    }
 
     private void OnChannelLeft(string channel)
     {
         if (!string.IsNullOrEmpty(joinedRoom) && channel == GetChannelName(joinedRoom))
-            appliedRoom = "";
+            OnConnectionLost();
     }
 
     private static string GetChannelName(string room)

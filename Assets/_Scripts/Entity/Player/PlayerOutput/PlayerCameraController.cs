@@ -142,8 +142,9 @@ public sealed class PlayerCameraController : MonoBehaviour
 
         if (look.sqrMagnitude >= 0.000001f)
         {
-            float yawDelta = look.x * cameraSensitivity;
-            float pitchDelta = look.y * cameraSensitivity * (invertY ? 1f : -1f);
+            float sensitivity = cameraSensitivity * GameSettings.Sensitivity;
+            float yawDelta = look.x * sensitivity;
+            float pitchDelta = look.y * sensitivity * (invertY ? 1f : -1f);
 
             yawDeg += yawDelta;
             pitchDeg = Mathf.Clamp(pitchDeg + pitchDelta, minPitch, maxPitch);

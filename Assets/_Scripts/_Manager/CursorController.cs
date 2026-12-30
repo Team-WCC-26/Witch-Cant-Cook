@@ -75,6 +75,7 @@ public sealed class CursorController : MonoBehaviour
 
     private void Update()
     {
+        SettingsUI.HandleEscape();
         RefreshState();
         if (gameplayOwner == null || !IsFocused() || IsUIInputBlocked()) return;
         if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
