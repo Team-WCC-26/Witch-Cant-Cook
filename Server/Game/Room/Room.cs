@@ -77,8 +77,12 @@ public class Room
     public bool IsDestroyed => _destroyed;
     private volatile bool _destroyed = false;
 
-    // 작업 실행 샤드는 JobQueue가 단일 출처로 관리한다
-    private readonly JobQueue _jobQueue;
+    // 단일 룸 P2P 게임 루프 직행 디스패처 및 빈 방 정리 콜백 (Shard/JobQueue 이중 큐잉 제거)
+    private readonly Action<Action> _jobDispatcher;
+    private readonly Action<string> _onRoomEmpty;
+
+    // [DISCARDED] 다중 샤드 마이그레이션용 JobQueue — 단일 룸 P2P 게임 루프 직행으로 대체
+    // private readonly JobQueue _jobQueue;
 
     private readonly Dictionary<DoorId, Door> _doors = new();
 
@@ -138,7 +142,9 @@ public class Room
         string password,
         int maxPlayerCount = P2PServerConfig.DefaultMaxPlayers,
         int? doorRequiredPlayers = null,
-        bool isPublic = true)
+        bool isPublic = true,
+        Action<Action>? jobDispatcher = null,
+        Action<string>? onRoomEmpty = null)
     {
         Id = id;
         _meta = new RoomMeta(name ?? string.Empty, password ?? string.Empty, isPublic);
@@ -151,7 +157,8 @@ public class Room
             1,
             MaxPlayerCount);
 
-        _jobQueue = new(this);
+        _jobDispatcher = jobDispatcher ?? (static job => ServerContext.Instance.EnqueueGameJob(job));
+        _onRoomEmpty = onRoomEmpty ?? (static roomId => ServerContext.Instance.RemoveHostRoom(roomId));
         _ingredientSpawner = new(this, _timerManager, 2000);
         _dishManager = new(this, _timerManager);
     }
@@ -308,16 +315,17 @@ public class Room
             && _playerCnt < MaxPlayerCount;
     }
 
-    public void PushJob(Action job) => _jobQueue.Push(job);
+    public void PushJob(Action job) => _jobDispatcher(job);
 
-    public void InitShard(Shard shard) => _jobQueue.InitShard(shard);
+    // [DISCARDED] 다중 샤드 귀속 메서드 — 단일 룸 P2P 게임 루프로 통합되어 미사용
+    // public void InitShard(Shard shard) => _jobQueue.InitShard(shard);
+    //
+    // public Shard? GetShard()
+    // {
+    //     return _jobQueue.CurrentShard;
+    // }
 
-    public Shard? GetShard()
-    {
-        return _jobQueue.CurrentShard;
-    }
-
-    // 룸 소멸 표시 (RoomManager.RemoveRoom에서만 호출 - 이후 실행되는 게임 루프 등록 job이 등록하지 않도록)
+    // 룸 소멸 표시 (ServerContext.RemoveHostRoom/ClearHostRoom에서 호출)
     public void MarkDestroyed() => _destroyed = true;
 
     // [DISCARDED] 다중 샤드 마이그레이션/리밸런서 전용 — 단일 룸 P2P 리슨 서버 전환으로 미사용
@@ -508,7 +516,7 @@ public class Room
 
         if (--_playerCnt <= 0)
         {
-            ServerContext.Instance.RoomManager.RemoveRoom(Id);
+            _onRoomEmpty(Id);
         }
 
         PlayerLeavePacket packet = new()

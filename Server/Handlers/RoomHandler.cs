@@ -23,7 +23,7 @@ public class RoomHandler : PacketHandlerBase
         string roomName = packet.RoomName ?? string.Empty;
         string roomPassword = packet.RoomPassword ?? string.Empty;
 
-        if (context.RoomManager.TryCreateRoom(roomName, roomPassword, out Room hostRoom))
+        if (context.TryCreateHostRoom(roomName, roomPassword, out Room hostRoom))
         {
             // 방 생성은 참가 확정 게임 루프 작업과 묶는다: 참가가 펜싱으로 폐기되면(종료 경합)
             // 생성된 빈 방을 회수해 유령 방이 남지 않게 한다.
@@ -31,7 +31,7 @@ public class RoomHandler : PacketHandlerBase
                 session,
                 player,
                 hostRoom,
-                onDropped: () => context.RoomManager.RemoveRoomIfEmpty(hostRoom.Id));
+                onDropped: () => context.RemoveHostRoomIfEmpty(hostRoom.Id));
             return;
         }
 
@@ -61,7 +61,7 @@ public class RoomHandler : PacketHandlerBase
     public static void GetRoom(Session session, PacketPackageInfo package)
     {
         var packet = DeSerialize<GetRoomPacket>(package.Body);
-        RoomManager roomManager = ServerContext.Instance.RoomManager;
+        ServerContext context = ServerContext.Instance;
 
         // RoomDatas에 1건의 Id가 담겨 오면 공개 여부와 무관한 방 코드 조회(비밀번호 필요 여부 사전 확인 포함)로 처리한다
         if (packet.RoomDatas != null && packet.RoomDatas.Count == 1 && !string.IsNullOrWhiteSpace(packet.RoomDatas[0].Id))
@@ -69,7 +69,7 @@ public class RoomHandler : PacketHandlerBase
             string queryCode = packet.RoomDatas[0].Id.Trim();
             packet.RoomDatas.Clear();
 
-            Room? matchedRoom = roomManager.GetRoom(queryCode);
+            Room? matchedRoom = context.GetHostRoom(queryCode);
 
             if (matchedRoom != null && matchedRoom.IsEnable())
             {
@@ -85,7 +85,7 @@ public class RoomHandler : PacketHandlerBase
             return;
         }
 
-        var rooms = roomManager.GetEnableRooms();
+        var rooms = context.GetPublicRooms();
 
         packet.RoomDatas ??= new();
         packet.RoomDatas.Clear();
@@ -109,7 +109,7 @@ public class RoomHandler : PacketHandlerBase
         var packet = DeSerialize<JoinRoomPacket>(package.Body);
 
         // RoomId가 비어 있으면 호스트의 단일 룸으로 직접 참가를 허용한다
-        var room = ServerContext.Instance.RoomManager.GetRoom(packet.RoomId);
+        var room = ServerContext.Instance.GetHostRoom(packet.RoomId);
 
         if (room == null)
         {

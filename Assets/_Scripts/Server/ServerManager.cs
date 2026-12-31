@@ -309,6 +309,30 @@ namespace Server
         }
 
         /// <summary>
+        /// 서버 전용 DataBase를 사전에 비동기 로드해 메모리 캐시에 올려둔다.
+        /// Assets/StreamingAssets/ServerData가 있으면 로컬 JSON을 즉시(수 ms) 읽고,
+        /// 없으면 Google Sheets 8종을 Task.WhenAll로 병렬 fetch한다.
+        /// </summary>
+        public async UniTask PreloadServerDataAsync(bool forceReload = false, CancellationToken ct = default)
+        {
+            if (!LocalServerHostRegistry.IsRegistered) return;
+
+            try
+            {
+                await LocalServerHostRegistry.PreloadServerDataAsync(null, forceReload, ct);
+                Debug.Log("[ServerManager] 서버 DataBase 사전 로드 완료.");
+            }
+            catch (OperationCanceledException)
+            {
+                // 종료 중 취소는 무시한다
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[ServerManager] 서버 DataBase 사전 로드 실패 (방 생성 시 재시도됨): {ex.Message}");
+            }
+        }
+
+        /// <summary>
         /// 셀프 호스팅 시작 플로우 (SteamP2P / LocalDevTcp 공용).
         /// <paramref name="isPublic"/>은 방 목록 노출 여부이며 <paramref name="password"/>와 완전히 독립적으로 동작한다.
         /// 비공개방(isPublic=false)도 6자리 방 코드(ActiveHostRoomId)나 Steam 초대로 입장할 수 있다.

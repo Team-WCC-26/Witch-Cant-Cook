@@ -39,7 +39,7 @@ public sealed class ServerHost : IDisposable
 {
     public bool IsRunning => Volatile.Read(ref _running) != 0;
     public P2PServerConfig ActiveConfig => _activeConfig;
-    public Room? HostRoom => IsRunning ? _roomManager?.CurrentRoom : null;
+    public Room? HostRoom => IsRunning ? _context?.CurrentRoom : null;
     public LoopbackTransportServer? LoopbackServer => _loopbackServer;
     public LoopbackTransportClient? LoopbackClient => _loopbackClient;
     public SteamP2PTransportServer? SteamTransport => _steamTransport;
@@ -58,7 +58,7 @@ public sealed class ServerHost : IDisposable
     private SteamP2PTransportServer? _steamTransport;
     private LocalTcpTransportServer? _localTcpTransport;
     private SessionRegistry? _sessionRegistry;
-    private RoomManager? _roomManager;
+    private ServerContext? _context;
     private ManualResetEventSlim? _stopEvent;
     private Thread? _pumpThread;
 
@@ -78,7 +78,30 @@ public sealed class ServerHost : IDisposable
         {
             if (!config.SkipDataBaseInit && !ServerContext.Instance.DataBase.IsInitialized)
             {
-                await ServerContext.Instance.DataBase.Init(config.DataDirectory).ConfigureAwait(false);
+                // 타이틀 등에서 사전 프리로드가 진행 중이면 중복 HTTP 요청 없이 합류한다
+                Task<DataBase>? preloadTask = config.PreserveDataBaseOnRestart
+                    ? ServerContext.TryGetInFlightDataBasePreload()
+                    : null;
+
+                if (preloadTask != null)
+                {
+                    try
+                    {
+                        DataBase preloaded = await preloadTask.ConfigureAwait(false);
+                        ServerContext.Instance.AdoptDataBase(preloaded);
+                    }
+                    catch
+                    {
+                        // 프리로드가 실패한 경우 방 생성 시점에 직접 다시 로드한다
+                        await ServerContext.Instance.DataBase.Init(config.DataDirectory).ConfigureAwait(false);
+                        ServerContext.CacheDataBase(ServerContext.Instance.DataBase);
+                    }
+                }
+                else
+                {
+                    await ServerContext.Instance.DataBase.Init(config.DataDirectory).ConfigureAwait(false);
+                    ServerContext.CacheDataBase(ServerContext.Instance.DataBase);
+                }
             }
 
             CompleteStartup(opts, config);
@@ -151,7 +174,7 @@ public sealed class ServerHost : IDisposable
             _steamTransport = null;
             _localTcpTransport = null;
             _sessionRegistry = null;
-            _roomManager = null;
+            _context = null;
         }
 
         // 1) 전송 펌프 스레드 중지 및 합류 (이후 Poll 경합 없음)
@@ -265,7 +288,7 @@ public sealed class ServerHost : IDisposable
             lock (_lifecycleLock)
             {
                 _sessionRegistry = context.SessionRegistry;
-                _roomManager = context.RoomManager;
+                _context = context;
             }
 
             PacketDispatcher.RegisterAll();
@@ -292,7 +315,7 @@ public sealed class ServerHost : IDisposable
         {
             if (context.DataBase.IsInitialized)
             {
-                context.RoomManager.EnsureHostRoom(config.RoomName, config.RoomPassword);
+                context.EnsureHostRoom(config.RoomName, config.RoomPassword);
             }
             else
             {
