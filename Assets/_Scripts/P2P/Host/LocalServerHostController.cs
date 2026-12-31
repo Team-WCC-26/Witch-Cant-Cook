@@ -43,7 +43,7 @@ namespace Wcc.P2P.Host
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void RegisterRuntimeFactory()
         {
-            LocalServerHostRegistry.Register(() => new LocalServerHostController());
+            RegisterBridges();
             EnsureShutdownHooks();
         }
 
@@ -51,10 +51,37 @@ namespace Wcc.P2P.Host
         [UnityEditor.InitializeOnLoadMethod]
         private static void RegisterEditorHooks()
         {
-            LocalServerHostRegistry.Register(() => new LocalServerHostController());
+            RegisterBridges();
             EnsureShutdownHooks();
         }
 #endif
+
+        private static void RegisterBridges()
+        {
+            LocalServerHostRegistry.Register(() => new LocalServerHostController());
+            LocalServerHostRegistry.RegisterDataBaseHandlers(PreloadDataBaseBridgeAsync, ExportServerDataBridgeAsync);
+        }
+
+        private static async Task PreloadDataBaseBridgeAsync(string explicitDirectory, bool forceReload, CancellationToken ct)
+        {
+            // Application.streamingAssetsPath는 메인 스레드에서 먼저 해석한다
+            string resolvedDir = ResolveDataDirectory(explicitDirectory);
+            await Task.Run(() => ServerContext.PreloadDataBaseAsync(resolvedDir, forceReload, ct), ct);
+        }
+
+        private static async Task ExportServerDataBridgeAsync(string outputDirectory, CancellationToken ct)
+        {
+            string targetDir = string.IsNullOrWhiteSpace(outputDirectory)
+                ? Path.Combine(Application.streamingAssetsPath, "ServerData")
+                : outputDirectory;
+
+            DataBase savedDb = await Task.Run(
+                () => DataBase.FetchAndSaveToDirectoryAsync(targetDir, ct),
+                ct);
+
+            // 방금 검증·저장한 최신 DB를 즉시 메모리 캐시에도 반영한다
+            ServerContext.CacheDataBase(savedDb);
+        }
 
         private static void EnsureShutdownHooks()
         {
@@ -153,8 +180,10 @@ namespace Wcc.P2P.Host
                 {
                     MaxPlayers = config.MaxPlayers,
                     DoorRequiredPlayers = config.DoorRequiredPlayers,
+                    RoomId = config.RoomId,
                     RoomName = string.IsNullOrWhiteSpace(config.RoomName) ? P2PServerConfig.DefaultRoomName : config.RoomName,
                     RoomPassword = config.RoomPassword ?? string.Empty,
+                    IsPublic = config.IsPublic,
                     AutoCreateRoomOnStart = config.AutoCreateRoomOnStart,
                     VirtualPort = config.VirtualPort,
                     EnableLoopback = true,

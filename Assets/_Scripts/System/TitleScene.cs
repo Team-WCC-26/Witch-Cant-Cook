@@ -80,7 +80,12 @@ public class TitleScene : MonoBehaviour
     private void InitializeP2POnTitle()
     {
         ServerManager server = ServerManager.Instance;
-        if (server == null || server.TransportMode != NetworkTransportMode.SteamP2P) return;
+        if (server == null) return;
+
+        // 로컬 ServerData JSON(또는 미존재 시 Task.WhenAll 병렬 시트 fetch)을 타이틀 로딩 동안 백그라운드로 사전 캐시한다
+        server.PreloadServerDataAsync().Forget();
+
+        if (server.TransportMode != NetworkTransportMode.SteamP2P) return;
 
         // SteamP2P 모드에서는 타이틀에서 SteamAPI 및 친구 초대(+connect_lobby / GameLobbyJoinRequested_t) 리스너를 사전 초기화한다
         SteamBootstrap.EnsureInitialized();

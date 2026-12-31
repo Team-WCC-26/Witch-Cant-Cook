@@ -26,7 +26,6 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
     [SerializeField] private GameObject _emptyState;
 
     private ServerManager registeredServer;
-    private readonly Dictionary<string, ulong> _steamLobbyIdBySlotKey = new();
 
     private PacketId _getRoomID => PacketId.S_GetRoom;
     private PacketId _joinRoomID => PacketId.S_JoinRoom;
@@ -140,14 +139,15 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
 
             if (this == null || !isActiveAndEnabled) return;
 
-            _steamLobbyIdBySlotKey.Clear();
             List<LobbySlotData> slotDatas = new(lobbies.Count);
 
             for (int i = 0; i < lobbies.Count; i++)
             {
                 SteamLobbyInfo info = lobbies[i];
-                string slotKey = info.LobbyId.ToString(CultureInfo.InvariantCulture);
-                _steamLobbyIdBySlotKey[slotKey] = info.LobbyId;
+                if (info.LobbyId == 0) continue;
+
+                // SteamP2P에서는 Steam LobbyId 문자열이 곧 RoomId다
+                string roomId = info.LobbyId.ToString(CultureInfo.InvariantCulture);
 
                 string displayName = string.IsNullOrWhiteSpace(info.RoomName) ? "Host Room" : info.RoomName;
                 displayName = $"{displayName} ({info.MemberCount}/{info.MaxMembers})";
@@ -156,7 +156,7 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
                 {
                     RoomData = new RoomData
                     {
-                        Id = slotKey,
+                        Id = roomId,
                         Name = displayName,
                         BIsPrivate = info.HasPassword,
                     },
@@ -266,25 +266,84 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
         if (_emptyState != null) _emptyState.SetActive(rooms.Count == 0);
     }
 
-    private void SendJoinRoomPacket(string id, string password = "")
+    /// <summary>
+    /// 방 ID(SteamP2P에서는 Steam LobbyId)로 공개/비공개 여부와 무관하게 입장을 요청한다.
+    /// 비밀번호가 필요한 방이면 자동으로 PasswordInput 팝업을 열고, 비밀번호가 없으면 즉시 입장한다.
+    /// </summary>
+    public void JoinByRoomCode(string roomId, string password = "")
+    {
+        if (string.IsNullOrWhiteSpace(roomId) || _isJoining) return;
+
+        JoinByRoomCodeFlowAsync(roomId, password).Forget();
+    }
+
+    private async UniTaskVoid JoinByRoomCodeFlowAsync(string roomIdInput, string password)
+    {
+        ServerManager server = ServerManager.Instance;
+        if (server == null || _isJoining) return;
+
+        _isJoining = true;
+
+        try
+        {
+            RoomCodeJoinOutcome outcome = await server.FindRoomByCodeAsync(roomIdInput);
+
+            if (this == null || !isActiveAndEnabled) return;
+
+            if (outcome.Status != RoomCodeJoinStatus.Success)
+            {
+                Debug.LogWarning($"[LobbyRouterUI] 방 ID 조회 실패 (status={outcome.Status}): {outcome.ErrorMessage}");
+                return;
+            }
+
+            if (outcome.HasPassword && string.IsNullOrEmpty(password))
+            {
+                if (_passwordInput != null)
+                {
+                    _passwordInput.InitInfo(outcome.RoomName, outcome.RoomId);
+                }
+                else
+                {
+                    Debug.LogWarning("[LobbyRouterUI] 비밀번호가 필요한 방이지만 PasswordInput UI가 없습니다.");
+                }
+
+                return;
+            }
+
+            // _isJoining 해제 후 SendJoinRoomPacket으로 위임해 RoleSelectionUI 흐름과 일관되게 처리한다
+            _isJoining = false;
+            SendJoinRoomPacket(outcome.RoomId, password ?? string.Empty);
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[LobbyRouterUI] 방 ID 입장 예외: {ex.Message}");
+        }
+        finally
+        {
+            _isJoining = false;
+        }
+    }
+
+    private void SendJoinRoomPacket(string roomId, string password = "")
     {
         ServerManager server = ServerManager.Instance;
         if (server == null || _isJoining) return;
 
         if (server.TransportMode == NetworkTransportMode.SteamP2P)
         {
-            if (_steamLobbyIdBySlotKey.TryGetValue(id, out ulong lobbyId) ||
-                ulong.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out lobbyId))
+            if (!string.IsNullOrWhiteSpace(roomId) &&
+                ulong.TryParse(roomId.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out ulong lobbyId) &&
+                lobbyId != 0)
             {
                 RoleSelectionUI.RequestAdmission(() => JoinSteamLobbyByIdAsync(lobbyId, password).Forget());
                 return;
             }
 
-            Debug.LogWarning($"[LobbyRouterUI] 유효하지 않은 Steam 로비 키: {id}");
+            Debug.LogWarning($"[LobbyRouterUI] 유효하지 않은 Steam LobbyId: {roomId}");
             return;
         }
 
-        RoleSelectionUI.RequestAdmission(() => JoinLocalDevRoomAsync(id, password).Forget());
+        RoleSelectionUI.RequestAdmission(() => JoinLocalDevRoomAsync(roomId, password).Forget());
     }
 
     /// <summary>
@@ -313,8 +372,7 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
 
             if (outcome.Result == SteamJoinResult.PasswordRequired && outcome.LobbyInfo != null)
             {
-                string slotKey = lobbyId.ToString(CultureInfo.InvariantCulture);
-                _steamLobbyIdBySlotKey[slotKey] = lobbyId;
+                string roomId = lobbyId.ToString(CultureInfo.InvariantCulture);
                 shouldRefreshFallback = true;
 
                 if (_passwordInput != null)
@@ -322,7 +380,7 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
                     string displayName = string.IsNullOrWhiteSpace(outcome.LobbyInfo.RoomName)
                         ? "Host Room"
                         : outcome.LobbyInfo.RoomName;
-                    _passwordInput.InitInfo(displayName, slotKey);
+                    _passwordInput.InitInfo(displayName, roomId);
                 }
                 else
                 {
@@ -473,6 +531,7 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
         if (ServerManager.Instance != null)
         {
             ServerManager.Instance.IsEnterRoom = true;
+            ServerManager.Instance.SetCurrentRoomId(packet.RoomId);
         }
         StageSelectionSession.Instance.OnRoomJoined();
 

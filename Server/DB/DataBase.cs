@@ -1,10 +1,26 @@
-﻿using Newtonsoft.Json;
+﻿using System.Text;
+using Newtonsoft.Json;
 using Protocol;
 
 namespace Server;
 
 public class DataBase
 {
+    public const string DefaultSheetExportBaseUrl =
+        "https://script.google.com/macros/s/AKfycbzTL3tVHIradyC9ZqIlz5agPNYQIhtxsQUYsWCxlvweYUPtpdaZEPfMzL8budqDN-t4/exec";
+
+    // (로컬 저장 파일명, Google Apps Script exportSheet 쿼리명) — 순서 고정
+    private static readonly (string FileName, string ExportQueryName)[] SheetDefinitions =
+    {
+        ("Ingredient", "Ingredient"),
+        ("IngredientStat", "IngredientStat"),
+        ("IngredientCombination", "IngredientCombination"),
+        ("Tool", "Tool"),
+        ("Recipe", "Recipe"),
+        ("IngredientGroup", "IngredientGroup"),
+        ("RecipeGroup", "RecipeGroup"),
+        ("Stage", "Stage"),
+    };
     public IReadOnlyDictionary<int, IngredientData> Ingredients => _ingredients;
     public IReadOnlyDictionary<int, IngredientStatData> IngredientStats => _ingredientStats;
     public IReadOnlyDictionary<RecipeKey, int> IngredientCombinations => _ingredientCombinations;
@@ -38,7 +54,7 @@ public class DataBase
 
     public bool IsInitialized { get; private set; }
 
-    public async Task Init(string? dataDirectory = null)
+    public async Task Init(string? dataDirectory = null, CancellationToken cancellationToken = default)
     {
         if (!string.IsNullOrEmpty(dataDirectory))
         {
@@ -46,43 +62,78 @@ public class DataBase
             return;
         }
 
-        Console.WriteLine("DataBase Initilizing...");
+        Console.WriteLine("DataBase Initilizing (parallel Task.WhenAll)...");
 
-        using (HttpClient client = new())
-        {
-            string url = "https://script.google.com/macros/s/AKfycbzTL3tVHIradyC9ZqIlz5agPNYQIhtxsQUYsWCxlvweYUPtpdaZEPfMzL8budqDN-t4/exec";
-            string export = "?exportSheet=";
-            string ingredient = "Ingredient";
-            string stat = "Stat";
-            string combination = "Combination";
-            string tool = "Tool";
-            string dish = "Recipe";
-            string ingredientGroup = "IngredientGroup";
-            string recipeGroup = "RecipeGroup";
-            string stage = "Stage";
+        string[] sheetJsons = await FetchAllSheetsParallelAsync(cancellationToken).ConfigureAwait(false);
 
-            string ingredientJson = await GetStringAsync(client, url + export + ingredient);
-            string ingredientStatJson = await GetStringAsync(client, url + export + ingredient + stat);
-            string combinationJson = await GetStringAsync(client, url + export + ingredient + combination);
-            string toolJson = await GetStringAsync(client, url + export + tool);
-            string dishJson = await GetStringAsync(client, url + export + dish);
-            string ingredientGroupJson = await GetStringAsync(client, url + export + ingredientGroup);
-            string recipeGroupJson = await GetStringAsync(client, url + export + recipeGroup);
-            string stageJson = await GetStringAsync(client, url + export + stage);
-
-            LoadAllJson(
-                ingredientJson,
-                ingredientStatJson,
-                combinationJson,
-                toolJson,
-                dishJson,
-                ingredientGroupJson,
-                recipeGroupJson,
-                stageJson);
-        }
+        LoadAllJson(
+            sheetJsons[0],
+            sheetJsons[1],
+            sheetJsons[2],
+            sheetJsons[3],
+            sheetJsons[4],
+            sheetJsons[5],
+            sheetJsons[6],
+            sheetJsons[7]);
 
         IsInitialized = true;
         Console.WriteLine("DataBase Initilizing Complete!");
+    }
+
+    /// <summary>
+    /// Google Apps Script에서 서버 전용 시트 8종을 Task.WhenAll로 병렬 fetch한 뒤,
+    /// 파싱 검증을 통과한 경우에만 지정 디렉터리(예: Assets/StreamingAssets/ServerData)에 JSON 파일로 저장한다.
+    /// </summary>
+    public static async Task<DataBase> FetchAndSaveToDirectoryAsync(
+        string outputDirectory,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            throw new ArgumentException("저장 디렉터리 경로가 비어 있습니다.", nameof(outputDirectory));
+        }
+
+        DataBase validatedDb = new();
+        string[] sheetJsons = await validatedDb.FetchAllSheetsParallelAsync(cancellationToken).ConfigureAwait(false);
+
+        // 디스크를 덮어쓰기 전에 8종 JSON이 모두 정상 역직렬화되는지 선검증한다
+        validatedDb.LoadAllJson(
+            sheetJsons[0],
+            sheetJsons[1],
+            sheetJsons[2],
+            sheetJsons[3],
+            sheetJsons[4],
+            sheetJsons[5],
+            sheetJsons[6],
+            sheetJsons[7]);
+        validatedDb.IsInitialized = true;
+
+        Directory.CreateDirectory(outputDirectory);
+        UTF8Encoding utf8NoBom = new(false);
+
+        for (int i = 0; i < SheetDefinitions.Length; i++)
+        {
+            string filePath = Path.Combine(outputDirectory, $"{SheetDefinitions[i].FileName}.json");
+            File.WriteAllText(filePath, sheetJsons[i], utf8NoBom);
+        }
+
+        Console.WriteLine($"[DataBase] 서버 전용 JSON {SheetDefinitions.Length}종 저장 완료: {outputDirectory}");
+        return validatedDb;
+    }
+
+    private async Task<string[]> FetchAllSheetsParallelAsync(CancellationToken cancellationToken)
+    {
+        using HttpClient client = new();
+
+        Task<string>[] fetchTasks = new Task<string>[SheetDefinitions.Length];
+
+        for (int i = 0; i < SheetDefinitions.Length; i++)
+        {
+            string requestUrl = $"{DefaultSheetExportBaseUrl}?exportSheet={SheetDefinitions[i].ExportQueryName}";
+            fetchTasks[i] = GetStringAsync(client, requestUrl, cancellationToken);
+        }
+
+        return await Task.WhenAll(fetchTasks).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -317,15 +368,23 @@ public class DataBase
         }
     }
 
-    private async Task<string> GetStringAsync(HttpClient client, string requestUrl)
+    private async Task<string> GetStringAsync(
+        HttpClient client,
+        string requestUrl,
+        CancellationToken cancellationToken = default)
     {
         for (int i = 0; i < RetryDelays.Length; i++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             try
             {
-                using HttpResponseMessage response = await client.GetAsync(requestUrl);
+                using HttpResponseMessage response = await client.GetAsync(requestUrl, cancellationToken).ConfigureAwait(false);
 
-                if (response.IsSuccessStatusCode) return await response.Content.ReadAsStringAsync();
+                if (response.IsSuccessStatusCode)
+                {
+                    return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                }
 
                 Console.WriteLine($"Database request failed: {(int)response.StatusCode} {response.StatusCode}");
             }
@@ -336,7 +395,7 @@ public class DataBase
 
             Console.WriteLine($"Retrying in {RetryDelays[i] / 1000.0:F1}s...");
 
-            await Task.Delay(RetryDelays[i]);
+            await Task.Delay(RetryDelays[i], cancellationToken).ConfigureAwait(false);
         }
 
         throw new Exception($"Failed to retrieve database: {requestUrl}");

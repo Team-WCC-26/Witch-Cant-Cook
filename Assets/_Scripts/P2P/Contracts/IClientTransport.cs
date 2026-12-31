@@ -44,8 +44,10 @@ namespace Wcc.P2P
         public NetworkTransportMode Mode { get; set; } = NetworkTransportMode.SteamP2P;
         public int MaxPlayers { get; set; } = 2;
         public int? DoorRequiredPlayers { get; set; }
+        public string RoomId { get; set; }
         public string RoomName { get; set; } = "Host Room";
         public string RoomPassword { get; set; } = string.Empty;
+        public bool IsPublic { get; set; } = true;
         public ulong HostSteamId { get; set; }
         public int VirtualPort { get; set; } = 0;
         public int LocalTcpPort { get; set; } = 4040;
@@ -95,12 +97,22 @@ namespace Wcc.P2P
     public static class LocalServerHostRegistry
     {
         private static Func<ILocalServerHostController> _factory;
+        private static Func<string, bool, CancellationToken, Task> _preloadDataBaseHandler;
+        private static Func<string, CancellationToken, Task> _exportServerDataHandler;
 
         public static bool IsRegistered => _factory != null;
 
         public static void Register(Func<ILocalServerHostController> factory)
         {
             _factory = factory ?? throw new ArgumentNullException(nameof(factory));
+        }
+
+        public static void RegisterDataBaseHandlers(
+            Func<string, bool, CancellationToken, Task> preloadHandler,
+            Func<string, CancellationToken, Task> exportHandler)
+        {
+            _preloadDataBaseHandler = preloadHandler ?? throw new ArgumentNullException(nameof(preloadHandler));
+            _exportServerDataHandler = exportHandler ?? throw new ArgumentNullException(nameof(exportHandler));
         }
 
         public static ILocalServerHostController Create()
@@ -112,6 +124,33 @@ namespace Wcc.P2P
             }
 
             return _factory();
+        }
+
+        public static Task PreloadServerDataAsync(
+            string dataDirectory = null,
+            bool forceReload = false,
+            CancellationToken ct = default)
+        {
+            if (_preloadDataBaseHandler == null)
+            {
+                throw new InvalidOperationException(
+                    "서버 DB 프리로드 핸들러가 등록되지 않았습니다. Wcc.LocalServerHost 어셈블리가 로드되었는지 확인하세요.");
+            }
+
+            return _preloadDataBaseHandler(dataDirectory, forceReload, ct);
+        }
+
+        public static Task ExportServerDataJsonAsync(
+            string outputDirectory,
+            CancellationToken ct = default)
+        {
+            if (_exportServerDataHandler == null)
+            {
+                throw new InvalidOperationException(
+                    "서버 DB JSON 저장 핸들러가 등록되지 않았습니다. Wcc.LocalServerHost 어셈블리가 로드되었는지 확인하세요.");
+            }
+
+            return _exportServerDataHandler(outputDirectory, ct);
         }
     }
 }

@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
+using Wcc.P2P;
 using Debug = UnityEngine.Debug;
 
 namespace Wcc.P2P.Editor
@@ -84,6 +85,74 @@ namespace Wcc.P2P.Editor
             File.WriteAllText(fullPath, content, new UTF8Encoding(false));
             AssetDatabase.Refresh(ImportAssetOptions.ForceUpdate);
             Debug.Log($"[WCC] 전송 모드를 '{mode}'(으)로 전환했습니다 ({SettingsRelativePath}).");
+        }
+
+        [MenuItem("Tools/WCC/Server Data/Fetch & Save ServerData JSON (StreamingAssets)", priority = 20)]
+        public static async void FetchAndSaveServerDataJson()
+        {
+            string outputDir = Path.Combine(Application.streamingAssetsPath, "ServerData");
+
+            try
+            {
+                EditorUtility.DisplayProgressBar(
+                    "WCC Server Data",
+                    "Google Sheets에서 서버 전용 데이터 8종을 병렬(Task.WhenAll) 다운로드 및 검증 중...",
+                    0.35f);
+
+                await LocalServerHostRegistry.ExportServerDataJsonAsync(outputDir);
+
+                EditorUtility.DisplayProgressBar("WCC Server Data", "AssetDatabase 새로고침 중...", 0.9f);
+                AssetDatabase.Refresh(ImportAssetOptions.ForceUpdate);
+
+                Debug.Log($"[WCC ServerData] 서버 전용 JSON 8종 저장 완료 -> {outputDir}");
+                EditorUtility.DisplayDialog(
+                    "WCC Server Data",
+                    $"서버 전용 JSON 8종 저장을 완료했습니다.\n경로: Assets/StreamingAssets/ServerData",
+                    "확인");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[WCC ServerData] JSON 저장 실패: {ex}");
+                EditorUtility.DisplayDialog("WCC Server Data 실패", ex.Message, "확인");
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
+        }
+
+        [MenuItem("Tools/WCC/Server Data/Reload ServerData Cache (Init)", priority = 21)]
+        public static async void ReloadServerDataCache()
+        {
+            try
+            {
+                EditorUtility.DisplayProgressBar(
+                    "WCC Server Data",
+                    "서버 DataBase 캐시 초기화(로컬 JSON 우선, 없으면 병렬 HTTP) 중...",
+                    0.4f);
+
+                await LocalServerHostRegistry.PreloadServerDataAsync(forceReload: true);
+
+                string localDir = Path.Combine(Application.streamingAssetsPath, "ServerData");
+                string source = Directory.Exists(localDir) ? "StreamingAssets/ServerData (로컬 JSON)" : "Google Sheets (병렬 HTTP)";
+                Debug.Log($"[WCC ServerData] 서버 DataBase 캐시 초기화 완료 (source={source})");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[WCC ServerData] 서버 DataBase 초기화 실패: {ex}");
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
+        }
+
+        [MenuItem("Tools/WCC/Server Data/Open ServerData Folder", priority = 22)]
+        public static void OpenServerDataFolder()
+        {
+            string dir = Path.Combine(Application.streamingAssetsPath, "ServerData");
+            Directory.CreateDirectory(dir);
+            EditorUtility.RevealInFinder(dir);
         }
 
         [MenuItem("Tools/WCC/Rebuild & Sync Server+Protocol DLLs", priority = 30)]

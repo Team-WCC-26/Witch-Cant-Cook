@@ -1,6 +1,8 @@
 using System;
+using System.Globalization;
 using System.Threading;
 using Cysharp.Threading.Tasks;
+using MemoryPack;
 using Protocol;
 using UnityEngine;
 using Wcc.P2P;
@@ -13,6 +15,29 @@ namespace Server
         Success = 0,
         PasswordRequired = 1,
         Failed = 2,
+    }
+
+    public enum RoomCodeJoinStatus
+    {
+        Success = 0,
+        PasswordRequired = 1,
+        NotFound = 2,
+        Failed = 3,
+    }
+
+    /// <summary>
+    /// 방 코드 조회(FindRoomByCodeAsync) 및 코드 입장 요청(JoinByRoomCodeAsync) 결과.
+    /// HasPassword로 비밀번호 필요 여부를 확인할 수 있으며, 공개 여부(IsPublic)와는 완전히 독립이다.
+    /// </summary>
+    public sealed class RoomCodeJoinOutcome
+    {
+        public RoomCodeJoinStatus Status { get; set; }
+        public string RoomId { get; set; } = string.Empty;
+        public string RoomName { get; set; } = string.Empty;
+        public bool IsPublic { get; set; } = true;
+        public bool HasPassword { get; set; }
+        public ulong SteamLobbyId { get; set; }
+        public string ErrorMessage { get; set; } = string.Empty;
     }
 
     public class ServerManager : Singleton<ServerManager>
@@ -118,7 +143,26 @@ namespace Server
         public bool IsLocalLoopback => _transport != null && _transport.IsLocalLoopback;
         public bool IsHosting => _localHost != null && _localHost.IsHosting;
         public string ActiveHostRoomId => _localHost?.HostRoomId ?? string.Empty;
+        public string CurrentRoomId { get; private set; } = string.Empty;
         public int ActiveLocalTcpPort => _localHost?.ActiveLocalTcpPort ?? 0;
+
+        /// <summary>
+        /// 현재 참가/호스팅 중인 방 ID(SteamP2P에서는 Steam LobbyId)를 클립보드에 복사하고 복사된 ID를 반환한다.
+        /// </summary>
+        public string CopyRoomIdToClipboard()
+        {
+            string roomId = !string.IsNullOrEmpty(CurrentRoomId) ? CurrentRoomId : ActiveHostRoomId;
+            if (string.IsNullOrEmpty(roomId)) return string.Empty;
+
+            GUIUtility.systemCopyBuffer = roomId;
+            Debug.Log($"[ServerManager] 방 ID를 클립보드에 복사했습니다: {roomId}");
+            return roomId;
+        }
+
+        public void SetCurrentRoomId(string roomId)
+        {
+            CurrentRoomId = roomId ?? string.Empty;
+        }
 
         // 마지막 ReconnectTransportAsync 실패 시 전송 계층이 전달한 종료 사유 (1001 HostShutdown / 1002 ServerFull 판별용)
         public int LastReconnectCloseReason { get; private set; } = ClientCloseReasons.Normal;
@@ -152,6 +196,7 @@ namespace Server
         private bool _initialized;
         private bool _settingsLoaded;
         private SteamLobbyManager _subscribedLobbyManager;
+        private UniTaskCompletionSource<GetRoomPacket> _pendingCodeProbeTcs;
 
         [Serializable]
         private sealed class P2PNetworkSettingsDto
@@ -264,9 +309,39 @@ namespace Server
         }
 
         /// <summary>
-        /// 셀프 호스팅 시작 플로우 (SteamP2P / LocalDevTcp 공용).
+        /// 서버 전용 DataBase를 사전에 비동기 로드해 메모리 캐시에 올려둔다.
+        /// Assets/StreamingAssets/ServerData가 있으면 로컬 JSON을 즉시(수 ms) 읽고,
+        /// 없으면 Google Sheets 8종을 Task.WhenAll로 병렬 fetch한다.
         /// </summary>
-        public async UniTask<bool> StartHostingAsync(string roomName, string password, CancellationToken ct = default)
+        public async UniTask PreloadServerDataAsync(bool forceReload = false, CancellationToken ct = default)
+        {
+            if (!LocalServerHostRegistry.IsRegistered) return;
+
+            try
+            {
+                await LocalServerHostRegistry.PreloadServerDataAsync(null, forceReload, ct);
+                Debug.Log("[ServerManager] 서버 DataBase 사전 로드 완료.");
+            }
+            catch (OperationCanceledException)
+            {
+                // 종료 중 취소는 무시한다
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[ServerManager] 서버 DataBase 사전 로드 실패 (방 생성 시 재시도됨): {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// 셀프 호스팅 시작 플로우 (SteamP2P / LocalDevTcp 공용).
+        /// <paramref name="isPublic"/>은 방 목록 노출 여부이며 <paramref name="password"/>와 완전히 독립적으로 동작한다.
+        /// 비공개방(isPublic=false)도 6자리 방 코드(ActiveHostRoomId)나 Steam 초대로 입장할 수 있다.
+        /// </summary>
+        public async UniTask<bool> StartHostingAsync(
+            string roomName,
+            string password,
+            bool isPublic = true,
+            CancellationToken ct = default)
         {
             if (!_initialized) Initialize();
 
@@ -279,6 +354,7 @@ namespace Server
             try
             {
                 ulong hostSteamId = 0;
+                string fixedRoomId = null;
 
                 if (_transportMode == NetworkTransportMode.SteamP2P)
                 {
@@ -291,8 +367,16 @@ namespace Server
                     SteamLobbyManager lobbyManager = SteamLobbyManager.EnsureCreated();
                     AttachLobbyEventsIfAvailable();
 
-                    await lobbyManager.CreateLobbyAsync(_maxPlayers, normalizedName, hasPassword, _friendsOnlyLobby, ct);
+                    ulong createdLobbyId = await lobbyManager.CreateLobbyAsync(
+                        _maxPlayers,
+                        normalizedName,
+                        hasPassword,
+                        isPublic,
+                        _friendsOnlyLobby,
+                        ct);
                     hostSteamId = SteamBootstrap.LocalSteamId;
+                    // SteamP2P에서는 Steam LobbyId를 서버 Room.Id로 그대로 사용해 전체 ID를 하나로 통일한다
+                    fixedRoomId = createdLobbyId.ToString(CultureInfo.InvariantCulture);
                 }
 
                 ILocalServerHostController hostController = LocalServerHostRegistry.Create();
@@ -303,8 +387,10 @@ namespace Server
                     Mode = _transportMode,
                     MaxPlayers = _maxPlayers,
                     DoorRequiredPlayers = null,
+                    RoomId = fixedRoomId,
                     RoomName = normalizedName,
                     RoomPassword = normalizedPassword,
+                    IsPublic = isPublic,
                     HostSteamId = hostSteamId,
                     VirtualPort = _steamVirtualPort,
                     LocalTcpPort = _localTcpPort,
@@ -323,12 +409,14 @@ namespace Server
                 };
                 await SendData(PacketSerializer.Serialize(createRoomPacket));
 
+                CurrentRoomId = hostController.HostRoomId;
+
                 if (_transportMode == NetworkTransportMode.SteamP2P && SteamLobbyManager.Instance != null)
                 {
                     SteamLobbyManager.Instance.MarkLobbyJoinable(hostController.HostRoomId);
                 }
 
-                Debug.Log($"[ServerManager] 호스팅 시작 완료 (mode={_transportMode}, roomId={hostController.HostRoomId}, tcpPort={hostController.ActiveLocalTcpPort})");
+                Debug.Log($"[ServerManager] 호스팅 시작 완료 (mode={_transportMode}, isPublic={isPublic}, hasPassword={hasPassword}, roomId={hostController.HostRoomId}, tcpPort={hostController.ActiveLocalTcpPort})");
                 return true;
             }
             catch (Exception ex)
@@ -336,6 +424,209 @@ namespace Server
                 Debug.LogError($"[ServerManager] 호스팅 시작 실패: {ex.Message}");
                 StopSessionAndHost();
                 return false;
+            }
+        }
+
+        /// <summary>
+        /// 방 ID(SteamP2P에서는 Steam LobbyId, LocalDevTcp에서는 로컬 RoomId)로
+        /// 공개/비공개 여부와 무관하게 방 정보를 직접 조회한다.
+        /// 반환된 outcome.HasPassword로 비밀번호 필요 여부를 입장 전에 바로 확인할 수 있다.
+        /// </summary>
+        public async UniTask<RoomCodeJoinOutcome> FindRoomByCodeAsync(
+            string roomId,
+            CancellationToken ct = default)
+        {
+            if (!_initialized) Initialize();
+
+            if (string.IsNullOrWhiteSpace(roomId))
+            {
+                return new RoomCodeJoinOutcome
+                {
+                    Status = RoomCodeJoinStatus.NotFound,
+                    ErrorMessage = "RoomId가 비어 있습니다.",
+                };
+            }
+
+            string trimmedId = roomId.Trim();
+
+            if (TransportMode == NetworkTransportMode.SteamP2P)
+            {
+                if (!ulong.TryParse(trimmedId, NumberStyles.None, CultureInfo.InvariantCulture, out ulong lobbyId) ||
+                    lobbyId == 0)
+                {
+                    return new RoomCodeJoinOutcome
+                    {
+                        Status = RoomCodeJoinStatus.NotFound,
+                        RoomId = trimmedId,
+                        ErrorMessage = "유효한 Steam LobbyId 형식이 아닙니다.",
+                    };
+                }
+
+                try
+                {
+                    if (!SteamBootstrap.EnsureInitialized())
+                    {
+                        return new RoomCodeJoinOutcome
+                        {
+                            Status = RoomCodeJoinStatus.Failed,
+                            ErrorMessage = "Steam 초기화에 실패했습니다.",
+                        };
+                    }
+
+                    SteamLobbyManager lobbyManager = SteamLobbyManager.EnsureCreated();
+                    SteamLobbyInfo info = await lobbyManager.FindLobbyByIdAsync(lobbyId, ct);
+
+                    if (info == null)
+                    {
+                        return new RoomCodeJoinOutcome
+                        {
+                            Status = RoomCodeJoinStatus.NotFound,
+                            RoomId = trimmedId,
+                            ErrorMessage = "해당 Steam LobbyId의 방을 찾을 수 없습니다.",
+                        };
+                    }
+
+                    return new RoomCodeJoinOutcome
+                    {
+                        Status = RoomCodeJoinStatus.Success,
+                        RoomId = info.RoomId,
+                        RoomName = string.IsNullOrWhiteSpace(info.RoomName) ? "Host Room" : info.RoomName,
+                        IsPublic = info.IsPublic,
+                        HasPassword = info.HasPassword,
+                        SteamLobbyId = info.LobbyId,
+                    };
+                }
+                catch (Exception ex)
+                {
+                    return new RoomCodeJoinOutcome
+                    {
+                        Status = RoomCodeJoinStatus.Failed,
+                        RoomId = trimmedId,
+                        ErrorMessage = ex.Message,
+                    };
+                }
+            }
+
+            string normalizedCode = trimmedId.ToUpperInvariant();
+
+            // LocalDevTcp 모드: 로컬 호스트에 C_GetRoom(RoomDatas=[{Id=code}]) 조회를 보내 공개 여부와 무관하게 비밀번호 여부를 확인한다
+            try
+            {
+                bool connected = await ConnectLocalHostForLobbyQueryAsync(ct: ct);
+                if (!connected)
+                {
+                    return new RoomCodeJoinOutcome
+                    {
+                        Status = RoomCodeJoinStatus.Failed,
+                        RoomId = normalizedCode,
+                        ErrorMessage = "로컬 호스트에 연결할 수 없습니다.",
+                    };
+                }
+
+                GetRoomPacket response = await ProbeLocalRoomByCodeAsync(normalizedCode, ct);
+                if (response == null || response.RoomDatas == null || response.RoomDatas.Count == 0)
+                {
+                    return new RoomCodeJoinOutcome
+                    {
+                        Status = RoomCodeJoinStatus.NotFound,
+                        RoomId = normalizedCode,
+                        ErrorMessage = "해당 코드의 방을 찾을 수 없습니다.",
+                    };
+                }
+
+                RoomData roomData = response.RoomDatas[0];
+
+                return new RoomCodeJoinOutcome
+                {
+                    Status = RoomCodeJoinStatus.Success,
+                    RoomId = roomData.Id ?? normalizedCode,
+                    RoomName = string.IsNullOrWhiteSpace(roomData.Name) ? "Host Room" : roomData.Name,
+                    IsPublic = true,
+                    HasPassword = roomData.BIsPrivate,
+                };
+            }
+            catch (Exception ex)
+            {
+                return new RoomCodeJoinOutcome
+                {
+                    Status = RoomCodeJoinStatus.Failed,
+                    RoomId = normalizedCode,
+                    ErrorMessage = ex.Message,
+                };
+            }
+        }
+
+        /// <summary>
+        /// 6자리 RoomId로 공개/비공개 여부와 무관하게 입장을 시도한다.
+        /// promptIfPasswordRequired가 true이고 비밀번호가 필요한 방에 빈 비밀번호로 요청하면
+        /// 실제 입장 전 Status = PasswordRequired(HasPassword = true)와 방 메타데이터를 반환한다.
+        /// </summary>
+        public async UniTask<RoomCodeJoinOutcome> JoinByRoomCodeAsync(
+            string roomId,
+            string password = "",
+            bool promptIfPasswordRequired = true,
+            CancellationToken ct = default)
+        {
+            RoomCodeJoinOutcome info = await FindRoomByCodeAsync(roomId, ct);
+            if (info.Status != RoomCodeJoinStatus.Success)
+            {
+                return info;
+            }
+
+            if (promptIfPasswordRequired && info.HasPassword && string.IsNullOrEmpty(password))
+            {
+                info.Status = RoomCodeJoinStatus.PasswordRequired;
+                return info;
+            }
+
+            if (TransportMode == NetworkTransportMode.SteamP2P)
+            {
+                var outcome = await JoinSteamLobbyWithResultAsync(
+                    info.SteamLobbyId,
+                    password ?? string.Empty,
+                    promptIfPasswordRequired: false,
+                    ct);
+
+                info.Status = outcome.Result == SteamJoinResult.Success
+                    ? RoomCodeJoinStatus.Success
+                    : RoomCodeJoinStatus.Failed;
+                return info;
+            }
+
+            bool sent = await JoinLocalHostAsync(
+                LocalTcpHost,
+                LocalTcpPort,
+                info.RoomId,
+                password ?? string.Empty,
+                ct);
+
+            info.Status = sent ? RoomCodeJoinStatus.Success : RoomCodeJoinStatus.Failed;
+            return info;
+        }
+
+        private async UniTask<GetRoomPacket> ProbeLocalRoomByCodeAsync(string normalizedCode, CancellationToken ct)
+        {
+            UniTaskCompletionSource<GetRoomPacket> tcs = new();
+            _pendingCodeProbeTcs = tcs;
+
+            try
+            {
+                GetRoomPacket query = new();
+                query.RoomDatas.Add(new RoomData { Id = normalizedCode });
+                await SendData(PacketSerializer.Serialize(query));
+
+                using CancellationTokenSource timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeoutCts.CancelAfter(5000);
+
+                var (isCanceled, result) = await tcs.Task.AttachExternalCancellation(timeoutCts.Token).SuppressCancellationThrow();
+                return isCanceled ? null : result;
+            }
+            finally
+            {
+                if (ReferenceEquals(_pendingCodeProbeTcs, tcs))
+                {
+                    _pendingCodeProbeTcs = null;
+                }
             }
         }
 
@@ -618,6 +909,7 @@ namespace Server
             }
 
             IsEnterRoom = false;
+            CurrentRoomId = string.Empty;
         }
 
         /// <summary>
@@ -689,6 +981,26 @@ namespace Server
 
         public void DispatchPacket(PacketId id, ReadOnlyMemory<byte> data)
         {
+            if (id == PacketId.S_GetRoom)
+            {
+                UniTaskCompletionSource<GetRoomPacket> probe = _pendingCodeProbeTcs;
+                if (probe != null)
+                {
+                    _pendingCodeProbeTcs = null;
+                    try
+                    {
+                        GetRoomPacket parsed = MemoryPackSerializer.Deserialize<GetRoomPacket>(data.Span);
+                        probe.TrySetResult(parsed);
+                    }
+                    catch (Exception ex)
+                    {
+                        probe.TrySetException(ex);
+                    }
+
+                    return;
+                }
+            }
+
             _packetDispatcher.Dispatch(id, data);
         }
 
@@ -729,6 +1041,7 @@ namespace Server
             }
 
             IsEnterRoom = false;
+            CurrentRoomId = string.Empty;
         }
 
         private async UniTask AttachAndConnectTransportAsync(

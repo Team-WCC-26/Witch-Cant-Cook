@@ -31,13 +31,21 @@ public sealed class P2PServerConfig
     [JsonProperty("doorRequiredPlayers")]
     public int? DoorRequiredPlayers { get; set; }
 
+    // 외부 지정 룸 ID (SteamP2P에서는 Steam LobbyId 문자열을 그대로 주입해 단일 ID로 통일, 비어 있으면 랜덤 생성)
+    [JsonProperty("roomId")]
+    public string? RoomId { get; set; }
+
     // 자동 생성 호스트 룸 이름
     [JsonProperty("roomName")]
     public string RoomName { get; set; } = DefaultRoomName;
 
-    // 자동 생성 호스트 룸 비밀번호 (빈 문자열이면 공개)
+    // 자동 생성 호스트 룸 비밀번호 (빈 문자열이면 비밀번호 없음 — 공개 여부와 독립)
     [JsonProperty("roomPassword")]
     public string RoomPassword { get; set; } = string.Empty;
+
+    // 룸 목록 공개 여부 (true: 공개방 목록 노출, false: 비공개방 — 목록 숨김, 코드/초대로만 입장)
+    [JsonProperty("isPublic")]
+    public bool IsPublic { get; set; } = true;
 
     // ServerHost 시작 시 호스트의 단일 룸을 즉시 자동 생성할지 여부
     [JsonProperty("autoCreateRoomOnStart")]
@@ -146,6 +154,7 @@ public sealed class P2PServerConfig
                 "VirtualPort는 0 이상이어야 합니다.");
         }
 
+        RoomId = string.IsNullOrWhiteSpace(RoomId) ? null : RoomId.Trim();
         RoomName = string.IsNullOrWhiteSpace(RoomName) ? DefaultRoomName : RoomName;
         RoomPassword ??= string.Empty;
     }
@@ -159,8 +168,10 @@ public sealed class P2PServerConfig
         {
             MaxPlayers = MaxPlayers,
             DoorRequiredPlayers = DoorRequiredPlayers,
+            RoomId = RoomId,
             RoomName = RoomName,
             RoomPassword = RoomPassword,
+            IsPublic = IsPublic,
             AutoCreateRoomOnStart = AutoCreateRoomOnStart,
             VirtualPort = VirtualPort,
             TickIntervalMs = TickIntervalMs,
