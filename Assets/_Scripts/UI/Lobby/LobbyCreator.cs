@@ -21,6 +21,14 @@ public class LobbyCreator : MonoBehaviour
     [SerializeField] private Button _confirmButton;
 
     private bool _isCreating;
+    private bool _isPublic = true;
+
+    public bool IsPublic => _isPublic;
+
+    public void SetPublic(bool isPublic)
+    {
+        _isPublic = isPublic;
+    }
 
     private void OnEnable()
     {
@@ -43,6 +51,7 @@ public class LobbyCreator : MonoBehaviour
         _passwordInput.text = "";
         _icon.sprite = _publicSprite;
         _isCreating = false;
+        _isPublic = true;
         if (_confirmButton != null) _confirmButton.interactable = true;
     }
 
@@ -54,15 +63,21 @@ public class LobbyCreator : MonoBehaviour
     /// <summary>Requests room creation with the current form values.</summary>
     public void CreateLobby()
     {
+        CreateLobby(_isPublic);
+    }
+
+    /// <summary>방 공개 여부(isPublic)를 명시해 호스팅 생성을 요청한다 (비밀번호와 독립).</summary>
+    public void CreateLobby(bool isPublic)
+    {
         if (_isCreating) return;
 
         string roomName = _nameInput != null ? _nameInput.text : string.Empty;
         string roomPassword = _passwordInput != null ? _passwordInput.text : string.Empty;
 
-        RoleSelectionUI.RequestAdmission(() => SendCreateRequest(roomName, roomPassword));
+        RoleSelectionUI.RequestAdmission(() => SendCreateRequest(roomName, roomPassword, isPublic));
     }
 
-    private async void SendCreateRequest(string roomName, string roomPassword)
+    private async void SendCreateRequest(string roomName, string roomPassword, bool isPublic)
     {
         if (_isCreating) return;
         _isCreating = true;
@@ -76,7 +91,7 @@ public class LobbyCreator : MonoBehaviour
                 throw new InvalidOperationException("ServerManager instance is missing.");
             }
 
-            bool started = await ServerManager.Instance.StartHostingAsync(roomName, roomPassword);
+            bool started = await ServerManager.Instance.StartHostingAsync(roomName, roomPassword, isPublic);
 
             if (!started)
             {

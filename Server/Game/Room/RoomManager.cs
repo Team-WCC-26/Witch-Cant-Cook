@@ -40,7 +40,9 @@ public class RoomManager
         string roomPassword,
         out Room room,
         int? maxPlayers = null,
-        int? doorRequiredPlayers = null)
+        int? doorRequiredPlayers = null,
+        bool? isPublic = null,
+        string? roomId = null)
     {
         Room created;
 
@@ -54,7 +56,8 @@ public class RoomManager
                 return false;
             }
 
-            string id = CreateRandomRoomId();
+            string? preferredId = !string.IsNullOrWhiteSpace(roomId) ? roomId.Trim() : _config.RoomId;
+            string id = !string.IsNullOrWhiteSpace(preferredId) ? preferredId.Trim() : CreateRandomRoomId();
             int resolvedMaxPlayers = Math.Clamp(
                 maxPlayers ?? _config.MaxPlayers,
                 P2PServerConfig.MinSupportedPlayers,
@@ -66,8 +69,9 @@ public class RoomManager
                     : _config.ResolveDoorRequiredPlayers()),
                 1,
                 resolvedMaxPlayers);
+            bool resolvedIsPublic = isPublic ?? _config.IsPublic;
 
-            created = new(id, roomName, roomPassword, resolvedMaxPlayers, resolvedDoorRequired);
+            created = new(id, roomName, roomPassword, resolvedMaxPlayers, resolvedDoorRequired, resolvedIsPublic);
             created.Init();
 
             Volatile.Write(ref _currentRoom, created);
@@ -86,9 +90,11 @@ public class RoomManager
         string roomName,
         string roomPassword,
         int? maxPlayers = null,
-        int? doorRequiredPlayers = null)
+        int? doorRequiredPlayers = null,
+        bool? isPublic = null,
+        string? roomId = null)
     {
-        TryCreateRoom(roomName, roomPassword, out Room room, maxPlayers, doorRequiredPlayers);
+        TryCreateRoom(roomName, roomPassword, out Room room, maxPlayers, doorRequiredPlayers, isPublic, roomId);
 
         return room;
     }
@@ -122,7 +128,7 @@ public class RoomManager
 
     /// <summary>
     /// roomId가 비어 있으면 호스트의 현재 활성 룸을 반환하고(직접 P2P 참가 지원),
-    /// 지정되어 있으면 현재 활성 룸의 ID와 일치할 때만 반환한다.
+    /// 지정되어 있으면 공개 여부와 무관하게 현재 활성 룸의 ID와 대소문자 무시 일치할 때 반환한다.
     /// </summary>
     public Room? GetRoom(string? roomId = null)
     {
@@ -130,17 +136,20 @@ public class RoomManager
 
         if (room == null || room.IsDestroyed) return null;
 
-        if (string.IsNullOrEmpty(roomId)) return room;
+        if (string.IsNullOrWhiteSpace(roomId)) return room;
 
-        return room.Id == roomId ? room : null;
+        return string.Equals(room.Id, roomId.Trim(), StringComparison.OrdinalIgnoreCase) ? room : null;
     }
 
+    /// <summary>
+    /// 공개방 목록 조회용: 참가 가능하면서 IsPublic == true인 룸만 반환한다.
+    /// </summary>
     public List<Room> GetEnableRooms()
     {
         List<Room> rooms = new();
         Room? room = Volatile.Read(ref _currentRoom);
 
-        if (room != null && room.IsEnable())
+        if (room != null && room.IsEnable() && room.IsPublic)
         {
             rooms.Add(room);
         }

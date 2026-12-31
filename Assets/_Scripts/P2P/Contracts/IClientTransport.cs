@@ -44,8 +44,10 @@ namespace Wcc.P2P
         public NetworkTransportMode Mode { get; set; } = NetworkTransportMode.SteamP2P;
         public int MaxPlayers { get; set; } = 2;
         public int? DoorRequiredPlayers { get; set; }
+        public string RoomId { get; set; }
         public string RoomName { get; set; } = "Host Room";
         public string RoomPassword { get; set; } = string.Empty;
+        public bool IsPublic { get; set; } = true;
         public ulong HostSteamId { get; set; }
         public int VirtualPort { get; set; } = 0;
         public int LocalTcpPort { get; set; } = 4040;

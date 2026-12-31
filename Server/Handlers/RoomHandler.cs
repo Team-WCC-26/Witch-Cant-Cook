@@ -61,8 +61,33 @@ public class RoomHandler : PacketHandlerBase
     public static void GetRoom(Session session, PacketPackageInfo package)
     {
         var packet = DeSerialize<GetRoomPacket>(package.Body);
-        var rooms = ServerContext.Instance.RoomManager.GetEnableRooms();
+        RoomManager roomManager = ServerContext.Instance.RoomManager;
 
+        // RoomDatas에 1건의 Id가 담겨 오면 공개 여부와 무관한 방 코드 조회(비밀번호 필요 여부 사전 확인 포함)로 처리한다
+        if (packet.RoomDatas != null && packet.RoomDatas.Count == 1 && !string.IsNullOrWhiteSpace(packet.RoomDatas[0].Id))
+        {
+            string queryCode = packet.RoomDatas[0].Id.Trim();
+            packet.RoomDatas.Clear();
+
+            Room? matchedRoom = roomManager.GetRoom(queryCode);
+
+            if (matchedRoom != null && matchedRoom.IsEnable())
+            {
+                packet.RoomDatas.Add(new RoomData()
+                {
+                    Id = matchedRoom.Id,
+                    Name = matchedRoom.Name,
+                    BIsPrivate = !string.IsNullOrEmpty(matchedRoom.Password)
+                });
+            }
+
+            session.Player.Send(PacketSerializer.Serialize(packet, true));
+            return;
+        }
+
+        var rooms = roomManager.GetEnableRooms();
+
+        packet.RoomDatas ??= new();
         packet.RoomDatas.Clear();
 
         foreach (var room in rooms)

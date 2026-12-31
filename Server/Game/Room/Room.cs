@@ -8,11 +8,13 @@ public class Room
     {
         public string Name { get; }
         public string Password { get; }
+        public bool IsPublic { get; }
 
-        public RoomMeta(string name, string password)
+        public RoomMeta(string name, string password, bool isPublic)
         {
             Name = name;
             Password = password;
+            IsPublic = isPublic;
         }
     }
 
@@ -21,6 +23,7 @@ public class Room
     public string Id { get; }
     public string Name => Volatile.Read(ref _meta).Name;
     public string Password => Volatile.Read(ref _meta).Password;
+    public bool IsPublic => Volatile.Read(ref _meta).IsPublic;
 
     public IReadOnlyList<Player> Players => _players;
     private readonly List<Player> _players = new();
@@ -134,10 +137,11 @@ public class Room
         string name,
         string password,
         int maxPlayerCount = P2PServerConfig.DefaultMaxPlayers,
-        int? doorRequiredPlayers = null)
+        int? doorRequiredPlayers = null,
+        bool isPublic = true)
     {
         Id = id;
-        _meta = new RoomMeta(name ?? string.Empty, password ?? string.Empty);
+        _meta = new RoomMeta(name ?? string.Empty, password ?? string.Empty, isPublic);
         MaxPlayerCount = Math.Clamp(
             maxPlayerCount,
             P2PServerConfig.MinSupportedPlayers,
@@ -152,10 +156,11 @@ public class Room
         _dishManager = new(this, _timerManager);
     }
 
-    // 호스트가 자동 생성된 빈 룸의 이름/비밀번호를 설정할 때 사용한다 (불변 스냅샷 교체로 타 스레드 읽기 안전)
-    public void UpdateRoomInfo(string name, string password)
+    // 호스트가 자동 생성된 빈 룸의 이름/비밀번호/공개 여부를 설정할 때 사용한다 (불변 스냅샷 교체로 타 스레드 읽기 안전)
+    public void UpdateRoomInfo(string name, string password, bool? isPublic = null)
     {
-        Volatile.Write(ref _meta, new RoomMeta(name ?? string.Empty, password ?? string.Empty));
+        bool resolvedPublic = isPublic ?? Volatile.Read(ref _meta).IsPublic;
+        Volatile.Write(ref _meta, new RoomMeta(name ?? string.Empty, password ?? string.Empty, resolvedPublic));
     }
 
     public void Init()

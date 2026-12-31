@@ -153,8 +153,10 @@ namespace Wcc.P2P.Host
                 {
                     MaxPlayers = config.MaxPlayers,
                     DoorRequiredPlayers = config.DoorRequiredPlayers,
+                    RoomId = config.RoomId,
                     RoomName = string.IsNullOrWhiteSpace(config.RoomName) ? P2PServerConfig.DefaultRoomName : config.RoomName,
                     RoomPassword = config.RoomPassword ?? string.Empty,
+                    IsPublic = config.IsPublic,
                     AutoCreateRoomOnStart = config.AutoCreateRoomOnStart,
                     VirtualPort = config.VirtualPort,
                     EnableLoopback = true,

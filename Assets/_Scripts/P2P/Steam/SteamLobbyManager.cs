@@ -19,6 +19,7 @@ namespace Wcc.P2P
         public ulong HostSteamId { get; set; }
         public string RoomId { get; set; } = string.Empty;
         public string RoomName { get; set; } = string.Empty;
+        public bool IsPublic { get; set; } = true;
         public bool HasPassword { get; set; }
         public string State { get; set; } = string.Empty;
         public int MemberCount { get; set; }
@@ -38,6 +39,7 @@ namespace Wcc.P2P
         public const string KeyHostSteamId = "host_steam_id";
         public const string KeyRoomId = "room_id";
         public const string KeyRoomName = "room_name";
+        public const string KeyIsPublic = "is_public";
         public const string KeyHasPassword = "has_password";
         public const string KeyState = "state";
 
@@ -152,7 +154,8 @@ namespace Wcc.P2P
             int maxPlayers,
             string roomName,
             bool hasPassword,
-            bool friendsOnly,
+            bool isPublic = true,
+            bool friendsOnly = false,
             CancellationToken ct = default)
         {
 #if !DISABLESTEAMWORKS
@@ -164,6 +167,8 @@ namespace Wcc.P2P
             EnsureCallbacksRegistered();
             LeaveLobby();
 
+            // 공개/비공개 여부와 무관하게 코드 검색 입장이 가능하도록 기본은 Public 로비로 생성하고
+            // 목록 노출 여부는 KeyIsPublic("is_public" = "1" / "0") 메타데이터로 분리 제어한다.
             ELobbyType lobbyType = friendsOnly
                 ? ELobbyType.k_ELobbyTypeFriendsOnly
                 : ELobbyType.k_ELobbyTypePublic;
@@ -200,15 +205,16 @@ namespace Wcc.P2P
             IsLobbyHost = true;
             _hostLeftNotified = false;
 
-            // 불변 호스트 식별자와 게임 필터 키를 즉시 기록한다
+            // 불변 호스트 식별자, 게임 필터, 공개 여부, 비밀번호 여부를 독립 메타데이터로 기록한다
             SteamMatchmaking.SetLobbyData(lobbyId, LobbyGameFilterKey, LobbyGameFilterValue);
             SteamMatchmaking.SetLobbyData(lobbyId, KeyHostSteamId, mySteamId.ToString(CultureInfo.InvariantCulture));
             SteamMatchmaking.SetLobbyData(lobbyId, KeyRoomName, string.IsNullOrWhiteSpace(roomName) ? "Host Room" : roomName);
+            SteamMatchmaking.SetLobbyData(lobbyId, KeyIsPublic, isPublic ? "1" : "0");
             SteamMatchmaking.SetLobbyData(lobbyId, KeyHasPassword, hasPassword ? "1" : "0");
-            SteamMatchmaking.SetLobbyData(lobbyId, KeyRoomId, string.Empty);
+            SteamMatchmaking.SetLobbyData(lobbyId, KeyRoomId, created.m_ulSteamIDLobby.ToString(CultureInfo.InvariantCulture));
             SteamMatchmaking.SetLobbyData(lobbyId, KeyState, StateStarting);
 
-            Debug.Log($"[SteamLobbyManager] 로비 생성 완료 (lobbyId={CurrentLobbyId}, max={clampedMax}, friendsOnly={friendsOnly})");
+            Debug.Log($"[SteamLobbyManager] 로비 생성 완료 (lobbyId={CurrentLobbyId}, max={clampedMax}, isPublic={isPublic}, hasPassword={hasPassword}, friendsOnly={friendsOnly})");
             return CurrentLobbyId;
 #else
             await Task.CompletedTask;
@@ -244,6 +250,12 @@ namespace Wcc.P2P
                 LobbyGameFilterValue,
                 ELobbyComparison.k_ELobbyComparisonEqual);
 
+            // 공개방 목록 조회에서는 is_public == "1" 방만 표시한다 (비공개방은 코드/초대로만 입장)
+            SteamMatchmaking.AddRequestLobbyListStringFilter(
+                KeyIsPublic,
+                "1",
+                ELobbyComparison.k_ELobbyComparisonEqual);
+
             SteamMatchmaking.AddRequestLobbyListDistanceFilter(
                 ELobbyDistanceFilter.k_ELobbyDistanceFilterWorldwide);
 
@@ -272,8 +284,8 @@ namespace Wcc.P2P
                 CSteamID lobbyId = SteamMatchmaking.GetLobbyByIndex(i);
                 SteamLobbyInfo info = ReadLobbyInfo(lobbyId);
 
-                // 호스트 기동이 완료된(joinable) 로비만 표시한다
-                if (info.HostSteamId != 0 && info.State == StateJoinable)
+                // 호스트 기동이 완료(joinable)되었고 공개(IsPublic)인 로비만 목록에 표시한다
+                if (info.HostSteamId != 0 && info.State == StateJoinable && info.IsPublic)
                 {
                     lobbies.Add(info);
                 }
@@ -283,6 +295,74 @@ namespace Wcc.P2P
 #else
             await Task.CompletedTask;
             return new List<SteamLobbyInfo>();
+#endif
+        }
+
+        /// <summary>
+        /// Steam LobbyId 문자열로 공개/비공개 여부와 무관하게 로비 메타데이터를 직접 조회한다 (RequestLobbyList 검색 없음).
+        /// 로비에 실제 입장하기 전에 HasPassword / IsPublic / RoomName을 즉시 확인할 수 있다.
+        /// </summary>
+        public Task<SteamLobbyInfo> FindLobbyByCodeAsync(string roomId, CancellationToken ct = default)
+        {
+            if (string.IsNullOrWhiteSpace(roomId)) return Task.FromResult<SteamLobbyInfo>(null);
+
+            if (!ulong.TryParse(roomId.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out ulong lobbyId) ||
+                lobbyId == 0)
+            {
+                return Task.FromResult<SteamLobbyInfo>(null);
+            }
+
+            return FindLobbyByIdAsync(lobbyId, ct);
+        }
+
+        /// <summary>
+        /// Steam 64비트 LobbyId로 RequestLobbyData를 호출해 공개/비공개 여부와 무관하게 메타데이터를 직접 조회한다.
+        /// </summary>
+        public async Task<SteamLobbyInfo> FindLobbyByIdAsync(ulong rawLobbyId, CancellationToken ct = default)
+        {
+            if (rawLobbyId == 0) return null;
+
+#if !DISABLESTEAMWORKS
+            if (!SteamBootstrap.EnsureInitialized())
+            {
+                throw new InvalidOperationException("Steam이 초기화되지 않아 LobbyId로 로비를 조회할 수 없습니다.");
+            }
+
+            EnsureCallbacksRegistered();
+
+            CSteamID steamLobbyId = new(rawLobbyId);
+            TaskCompletionSource<bool> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            using Callback<LobbyDataUpdate_t> dataCb = Callback<LobbyDataUpdate_t>.Create(cb =>
+            {
+                if (cb.m_ulSteamIDLobby == rawLobbyId)
+                {
+                    tcs.TrySetResult(cb.m_bSuccess != 0);
+                }
+            });
+
+            if (!SteamMatchmaking.RequestLobbyData(steamLobbyId))
+            {
+                return null;
+            }
+
+            bool ok = await WaitWithTimeoutAsync(tcs.Task, DefaultCallTimeoutMs, ct);
+            if (!ok) return null;
+
+            // 다른 게임(AppID 480 공용) 로비 ID를 잘못 입력한 경우 필터로 차단한다
+            string gameTag = SteamMatchmaking.GetLobbyData(steamLobbyId, LobbyGameFilterKey);
+            if (!string.Equals(gameTag, LobbyGameFilterValue, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            SteamLobbyInfo info = ReadLobbyInfo(steamLobbyId);
+            if (info.HostSteamId == 0 || info.State != StateJoinable) return null;
+
+            return info;
+#else
+            await Task.CompletedTask;
+            return null;
 #endif
         }
 
@@ -440,13 +520,17 @@ namespace Wcc.P2P
         {
             string hostStr = SteamMatchmaking.GetLobbyData(lobbyId, KeyHostSteamId);
             ulong.TryParse(hostStr, NumberStyles.None, CultureInfo.InvariantCulture, out ulong hostSteamId);
+            string isPublicStr = SteamMatchmaking.GetLobbyData(lobbyId, KeyIsPublic);
+
+            string lobbyIdStr = lobbyId.m_SteamID.ToString(CultureInfo.InvariantCulture);
 
             return new SteamLobbyInfo
             {
                 LobbyId = lobbyId.m_SteamID,
                 HostSteamId = hostSteamId,
-                RoomId = SteamMatchmaking.GetLobbyData(lobbyId, KeyRoomId) ?? string.Empty,
+                RoomId = lobbyIdStr,
                 RoomName = SteamMatchmaking.GetLobbyData(lobbyId, KeyRoomName) ?? string.Empty,
+                IsPublic = isPublicStr != "0",
                 HasPassword = SteamMatchmaking.GetLobbyData(lobbyId, KeyHasPassword) == "1",
                 State = SteamMatchmaking.GetLobbyData(lobbyId, KeyState) ?? string.Empty,
                 MemberCount = SteamMatchmaking.GetNumLobbyMembers(lobbyId),
