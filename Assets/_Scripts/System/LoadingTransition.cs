@@ -7,9 +7,9 @@ using UnityEngine.SceneManagement;
 
 internal static class LoadingTransition
 {
+    #region Transition
+
     private const string ScenePath = "Assets/_Scenes/LoadingScene.unity";
-    private const float EnterDuration = .52f;
-    private const float ExitDuration = .24f;
 
     internal static bool IsActive { get; private set; }
 
@@ -101,6 +101,15 @@ internal static class LoadingTransition
         }
     }
 
+    #endregion
+
+    #region Animation
+
+    private const float EnterDuration = .52f;
+    private const float ExitDuration = .24f;
+    private const float LandingProgress = .66f;
+    private const float BounceScale = .16f;
+
     private static async UniTask AnimateAsync(RectTransform canvas, Vector2[] origin, bool entering)
     {
         double start = Time.unscaledTimeAsDouble;
@@ -112,16 +121,15 @@ internal static class LoadingTransition
             float height;
             if (entering)
             {
-                const float landing = .66f;
-                if (progress < landing)
+                if (progress < LandingProgress)
                 {
-                    float fall = progress / landing;
+                    float fall = progress / LandingProgress;
                     height = 1f - fall * fall;
                 }
                 else
                 {
-                    float bounce = (progress - landing) / (1f - landing);
-                    height = .16f * bounce * (1f - bounce);
+                    float bounce = (progress - LandingProgress) / (1f - LandingProgress);
+                    height = BounceScale * bounce * (1f - bounce);
                 }
             }
             else
@@ -141,4 +149,6 @@ internal static class LoadingTransition
         for (int index = 0; index < origin.Length; index++)
             ((RectTransform)canvas.GetChild(index)).anchoredPosition = origin[index] + offset;
     }
+
+    #endregion
 }
