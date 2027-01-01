@@ -212,7 +212,7 @@ public sealed class RoleSelectionUI : UIBase
         send();
     }
 
-    internal static async void ApplyAdmittedRole(PlayerBrain player, ushort bodySlot)
+    internal static async Cysharp.Threading.Tasks.UniTask ApplyAdmittedRole(PlayerBrain player, ushort bodySlot)
     {
         try
         {

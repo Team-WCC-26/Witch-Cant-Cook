@@ -9,6 +9,8 @@ public sealed class PlayerNetworkRouter : MonoBehaviour
 {
     [SerializeField] private ObjectNetworkRouter objectRouter;
 
+    internal bool HasPendingCostume(string playerId) => pendingCostumes.ContainsKey(playerId);
+
     private Coroutine subscribeRoutine;
     private bool isSubscribed;
     // HP and death notifications share one inbox so a pre-death HP cannot overwrite recovery.

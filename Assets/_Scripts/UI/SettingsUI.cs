@@ -10,7 +10,7 @@ public sealed class SettingsUI : UIBase
     private static SettingsUI current;
     private static bool pending;
     private static int closedFrame = -1;
-    internal static bool BlocksInput => pending || current != null || closedFrame == Time.frameCount;
+    internal static bool BlocksInput => LoadingTransition.IsActive || pending || current != null || closedFrame == Time.frameCount;
     private Transform panel;
     private Button action;
     private GameObject actionDivider;
@@ -56,9 +56,11 @@ public sealed class SettingsUI : UIBase
         PlayerPrefs.Save();
     }
 
+    internal static void CloseForLoading() => current?.Close();
+
     internal static async void HandleEscape()
     {
-        if (Keyboard.current?.escapeKey.wasPressedThisFrame != true || LobbyHudUI.Confirming) return;
+        if (LoadingTransition.IsActive || Keyboard.current?.escapeKey.wasPressedThisFrame != true || LobbyHudUI.Confirming) return;
         if (current != null)
         {
             if (current.menu != null) current.ClearMenu();
@@ -70,6 +72,7 @@ public sealed class SettingsUI : UIBase
         try
         {
             await UIManager.Show<SettingsUI>();
+            if (LoadingTransition.IsActive) UIManager.Hide<SettingsUI>();
         }
         catch (Exception error) { Debug.LogException(error); }
         finally { pending = false; }

@@ -62,6 +62,13 @@ public sealed class PlayerSpawnManager : Singleton<PlayerSpawnManager>
     }
 
     public IEnumerable<PlayerBrain> Players => players.Values;
+    internal bool IsLocalPlayerReady =>
+        !string.IsNullOrEmpty(myID) && players.TryGetValue(myID, out PlayerBrain player) &&
+        player != null && player.isActiveAndEnabled && player.StateResolver is LocalPlayerStateResolver &&
+        player.Input != null && player.Input.isActiveAndEnabled &&
+        mainCamera != null && mainCamera.isActiveAndEnabled && player.PlayerCam == mainCamera &&
+        virtualCamera != null && player.CameraFollowTarget != null &&
+        virtualCamera.Target.TrackingTarget == player.CameraFollowTarget;
     public Transform InitialSpawnPoint => spawnRoot;
 
     // Use the same initial spawn anchor on every client; keep the two players apart.
@@ -168,7 +175,8 @@ public sealed class PlayerSpawnManager : Singleton<PlayerSpawnManager>
 
         RoomHudSession.Instance.OnPlayerEntered(playerId);
 
-        UIManager.Hide<LobbyRouterUI>();
+        if (UIManager.Get<LobbyRouterUI>()?.IsAdmitting != true)
+            UIManager.Hide<LobbyRouterUI>();
     }
 
     private void MemberLeft(ReadOnlyMemory<byte> data)

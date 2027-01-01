@@ -26,6 +26,7 @@ public sealed class MapObjNetworkRouter : MonoBehaviour
 
     private bool isRegisterar;
     public bool IsRegistrar => isRegisterar;
+    internal bool IsRoomTriggerReady => leaveRoomTrigger == null || leaveRoomTrigger.IsRegistered;
 
     public void ResetStageRegistration()
     {
