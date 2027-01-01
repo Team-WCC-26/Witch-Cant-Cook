@@ -13,6 +13,7 @@ public sealed class LoadingPatternMotion : BaseMeshEffect
     [SerializeField] private float speed = 36.911f;
     [SerializeField] private TextMeshProUGUI label;
 
+    private const int DotCount = 3;
     private const double DotInterval = 0.4;
     private const double WaveInterval = 2.7;
     private const float LetterDelay = 0.065f;
@@ -55,10 +56,10 @@ public sealed class LoadingPatternMotion : BaseMeshEffect
         if (!Application.IsPlaying(gameObject))
             return;
 
-        if (!animate)
+        if (animate)
+            UpdateMotion(Time.unscaledTimeAsDouble);
+        else
             StartMotion(Time.unscaledTimeAsDouble);
-
-        UpdateMotion(Time.unscaledTimeAsDouble);
     }
 
     private void StartMotion(double now)
@@ -66,7 +67,8 @@ public sealed class LoadingPatternMotion : BaseMeshEffect
         startedAt = now;
         elapsed = 0;
         animate = true;
-        UpdateMotion(now);
+        if (label != null)
+            label.ForceMeshUpdate();
     }
 
     private void StopMotion()
@@ -83,7 +85,13 @@ public sealed class LoadingPatternMotion : BaseMeshEffect
         elapsed = now - startedAt;
         AdvanceScroll((float)(elapsed - previousElapsed));
 
-        if (label != null)
+        if (label == null)
+            return;
+
+        double waveEnd = Mathf.Max(0, label.textInfo.characterCount - 1) * LetterDelay + BounceDuration;
+        // Rebuild on the first resting frame as well so the last raised letter returns to its baseline.
+        if (elapsed % WaveInterval < waveEnd || previousElapsed % WaveInterval < waveEnd ||
+            GetVisibleDotCount(elapsed) != GetVisibleDotCount(previousElapsed))
             label.ForceMeshUpdate();
     }
 
@@ -128,12 +136,14 @@ public sealed class LoadingPatternMotion : BaseMeshEffect
         }
     }
 
+    private static int GetVisibleDotCount(double time) => 1 + (int)(time / DotInterval % DotCount);
+
     private void AnimateLetters(TMP_TextInfo textInfo)
     {
         if (!animate)
             return;
 
-        int dots = 1 + (int)(elapsed / DotInterval % 3);
+        int dots = GetVisibleDotCount(elapsed);
         float waveTime = (float)(elapsed % WaveInterval);
 
         for (int index = 0; index < textInfo.characterCount; index++)
@@ -153,7 +163,7 @@ public sealed class LoadingPatternMotion : BaseMeshEffect
                     : BounceHeight * 0.24f * Mathf.Sin(Mathf.PI * (progress - landing) / (1f - landing));
             }
 
-            int dotIndex = index - (textInfo.characterCount - 3);
+            int dotIndex = index - (textInfo.characterCount - DotCount);
             bool hiddenDot = character.character == '.' && dotIndex >= dots;
             for (int corner = character.vertexIndex; corner < character.vertexIndex + 4; corner++)
             {
