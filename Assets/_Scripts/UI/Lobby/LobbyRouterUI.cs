@@ -34,6 +34,9 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
     private bool _isRefreshing;
     private bool _isJoining;
 
+    private static readonly TimeSpan InitialRoomListTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan RoomAdmissionTimeout = TimeSpan.FromSeconds(60);
+
     private readonly UniTaskCompletionSource initialListReady = new();
     private UniTaskCompletionSource<bool> admissionResponse;
     private UniTask roleReady;
@@ -458,7 +461,7 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
     internal async UniTask WaitForInitialListAsync(CancellationToken token)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        using var timer = deadline.CancelAfterSlim(TimeSpan.FromSeconds(20), DelayType.Realtime);
+        using var timer = deadline.CancelAfterSlim(InitialRoomListTimeout, DelayType.Realtime);
         try
         {
             await initialListReady.Task.AttachExternalCancellation(deadline.Token);
@@ -487,7 +490,7 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
             await LoadingTransition.RunAsync(async () =>
             {
                 using var deadline = new CancellationTokenSource();
-                using var timer = deadline.CancelAfterSlim(TimeSpan.FromSeconds(60), DelayType.Realtime);
+                using var timer = deadline.CancelAfterSlim(RoomAdmissionTimeout, DelayType.Realtime);
                 CancellationToken token = deadline.Token;
                 try
                 {
