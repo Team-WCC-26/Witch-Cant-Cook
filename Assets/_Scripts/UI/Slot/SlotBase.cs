@@ -22,6 +22,7 @@ namespace UI.Slot
         {
             if (_name)
             {
+                if (data is LobbySlotData) GameLocalization.KeepOriginal(_name);
                 _name.text = data.Name;
             }
 

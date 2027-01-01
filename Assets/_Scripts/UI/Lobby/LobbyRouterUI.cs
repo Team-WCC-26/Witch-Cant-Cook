@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Threading;
 using Cysharp.Threading.Tasks;
 using MemoryPack;
 using Protocol;
@@ -33,6 +34,14 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
     private bool _isRefreshing;
     private bool _isJoining;
 
+    private static readonly TimeSpan InitialRoomListTimeout = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan RoomAdmissionTimeout = TimeSpan.FromSeconds(60);
+
+    private readonly UniTaskCompletionSource initialListReady = new();
+    private UniTaskCompletionSource<bool> admissionResponse;
+    private UniTask roleReady;
+    internal bool IsAdmitting => admissionResponse != null;
+
     private void OnEnable()
     {
         registeredServer = ServerManager.Instance;
@@ -56,7 +65,6 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
             if (lobbyManager.TryConsumePendingLaunchLobbyId(out ulong pendingLobbyId))
             {
                 JoinInvitedSteamLobbyAsync(pendingLobbyId).Forget();
-                return;
             }
         }
 
@@ -104,7 +112,11 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
     private void RefreshLobbyInternal(bool force)
     {
         ServerManager server = ServerManager.Instance;
-        if (server == null) return;
+        if (server == null)
+        {
+            SetData(Array.Empty<LobbySlotData>());
+            return;
+        }
 
         float curTime = Time.realtimeSinceStartup;
         // LocalDevTcp 개발 테스트 시에는 5초 쿨다운으로 새로고침 클릭이 무시되지 않도록 0.5초로 단축한다
@@ -262,6 +274,7 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
         while (_slots.Count < rooms.Count) CreateSlot();
         for (int i = 0; i < rooms.Count; i++) _slots[i].Init(rooms[i]);
         _dataContainer.SetData(rooms);
+        initialListReady.TrySetResult();
         _pointedSlot = null;
         if (_emptyState != null) _emptyState.SetActive(rooms.Count == 0);
     }
@@ -356,57 +369,47 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
     {
         if (_isJoining) return;
         _isJoining = true;
-
         SteamLobbyManager.Instance?.ClearPendingLaunchLobbyId();
-
-        bool shouldRefreshFallback = false;
 
         try
         {
-            var outcome = await ServerManager.Instance.JoinSteamLobbyWithResultAsync(
-                lobbyId,
-                string.Empty,
-                promptIfPasswordRequired: true);
+            await UniTask.WaitUntil(() => !LoadingTransition.IsActive,
+                cancellationToken: this.GetCancellationTokenOnDestroy());
+            var outcome = (Result: SteamJoinResult.Failed, LobbyInfo: (SteamLobbyInfo)null);
+            bool joined = await RunAdmissionAsync(async token =>
+            {
+                outcome = await ServerManager.Instance.JoinSteamLobbyWithResultAsync(
+                    lobbyId, string.Empty, promptIfPasswordRequired: true, token);
+                return outcome.Result == SteamJoinResult.Success;
+            });
 
-            if (this == null || !isActiveAndEnabled) return;
-
+            if (joined || this == null || !isActiveAndEnabled) return;
             if (outcome.Result == SteamJoinResult.PasswordRequired && outcome.LobbyInfo != null)
             {
-                string roomId = lobbyId.ToString(CultureInfo.InvariantCulture);
-                shouldRefreshFallback = true;
-
                 if (_passwordInput != null)
                 {
                     string displayName = string.IsNullOrWhiteSpace(outcome.LobbyInfo.RoomName)
                         ? "Host Room"
                         : outcome.LobbyInfo.RoomName;
-                    _passwordInput.InitInfo(displayName, roomId);
+                    _passwordInput.InitInfo(displayName, lobbyId.ToString(CultureInfo.InvariantCulture));
                 }
                 else
                 {
                     Debug.LogWarning("[LobbyRouterUI] 비밀번호가 필요한 초대 로비이지만 PasswordInput UI가 없습니다.");
                 }
             }
-            else if (outcome.Result == SteamJoinResult.Failed)
-            {
-                RoleSelectionUI.CompleteAdmission(false);
-                shouldRefreshFallback = true;
-            }
+            RefreshLobbyInternal(force: true);
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (this == null)
         {
-            RoleSelectionUI.CompleteAdmission(false);
-            Debug.LogWarning($"[LobbyRouterUI] 초대 Steam 로비 참가 예외: {ex.Message}");
-            shouldRefreshFallback = true;
+        }
+        catch (Exception exception)
+        {
+            Debug.LogException(exception);
         }
         finally
         {
             _isJoining = false;
-        }
-
-        if (shouldRefreshFallback && this != null && isActiveAndEnabled)
-        {
-            RefreshLobbyInternal(force: true);
         }
     }
 
@@ -414,26 +417,10 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
     {
         if (_isJoining) return;
         _isJoining = true;
-
         try
         {
-            bool joined = await ServerManager.Instance.JoinSteamLobbyAsync(lobbyId, password ?? string.Empty);
-
-            if (!joined)
-            {
-                RoleSelectionUI.CompleteAdmission(false);
-                return;
-            }
-
-            if (this != null && _passwordInput != null)
-            {
-                _passwordInput.gameObject.SetActive(false);
-            }
-        }
-        catch (Exception ex)
-        {
-            RoleSelectionUI.CompleteAdmission(false);
-            Debug.LogWarning($"[LobbyRouterUI] Steam 로비 참가 예외: {ex.Message}");
+            await RunAdmissionAsync(token =>
+                ServerManager.Instance.JoinSteamLobbyAsync(lobbyId, password ?? string.Empty, token));
         }
         finally
         {
@@ -445,52 +432,25 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
     {
         if (_isJoining) return;
         _isJoining = true;
-
         try
         {
-            ServerManager server = ServerManager.Instance;
-            if (server == null)
+            await RunAdmissionAsync(async token =>
             {
-                RoleSelectionUI.CompleteAdmission(false);
-                return;
-            }
+                ServerManager server = ServerManager.Instance;
+                if (server == null) return false;
 
-            bool sent;
+                if (!server.IsConnected)
+                    return await server.JoinLocalHostAsync(server.LocalTcpHost, server.LocalTcpPort,
+                        roomId ?? string.Empty, password ?? string.Empty, token);
 
-            if (server.IsConnected)
-            {
                 JoinRoomPacket packet = new()
                 {
                     RoomId = roomId ?? string.Empty,
                     RoomPassword = password ?? string.Empty,
                 };
                 await server.SendData(PacketSerializer.Serialize(packet));
-                sent = true;
-            }
-            else
-            {
-                sent = await server.JoinLocalHostAsync(
-                    server.LocalTcpHost,
-                    server.LocalTcpPort,
-                    roomId ?? string.Empty,
-                    password ?? string.Empty);
-            }
-
-            if (!sent)
-            {
-                RoleSelectionUI.CompleteAdmission(false);
-                return;
-            }
-
-            if (this != null && _passwordInput != null)
-            {
-                _passwordInput.gameObject.SetActive(false);
-            }
-        }
-        catch (Exception ex)
-        {
-            RoleSelectionUI.CompleteAdmission(false);
-            Debug.LogWarning($"[LobbyRouterUI] 로컬 호스트 방 참가 예외: {ex.Message}");
+                return true;
+            });
         }
         finally
         {
@@ -498,6 +458,92 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
         }
     }
 
+    internal async UniTask WaitForInitialListAsync(CancellationToken token)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var timer = deadline.CancelAfterSlim(InitialRoomListTimeout, DelayType.Realtime);
+        try
+        {
+            await initialListReady.Task.AttachExternalCancellation(deadline.Token);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            Debug.LogWarning("[LobbyRouterUI] Initial room list timed out. Showing the empty list.", this);
+            SetData(Array.Empty<LobbySlotData>());
+        }
+    }
+
+    internal async UniTask<bool> RunAdmissionAsync(Func<CancellationToken, UniTask<bool>> send)
+    {
+        if (LoadingTransition.IsActive || IsAdmitting)
+        {
+            RoleSelectionUI.CompleteAdmission(false);
+            return false;
+        }
+
+        bool ready = false;
+        admissionResponse = new UniTaskCompletionSource<bool>();
+        roleReady = UniTask.CompletedTask;
+
+        try
+        {
+            await LoadingTransition.RunAsync(async () =>
+            {
+                using var deadline = new CancellationTokenSource();
+                using var timer = deadline.CancelAfterSlim(RoomAdmissionTimeout, DelayType.Realtime);
+                CancellationToken token = deadline.Token;
+                try
+                {
+                    if (!await send(token)) return;
+                    if (!await admissionResponse.Task.AttachExternalCancellation(token))
+                    {
+                        if (ServerManager.Instance != null && ServerManager.Instance.IsHosting)
+                            ServerManager.Instance.StopSessionAndHost();
+                        return;
+                    }
+
+                    await roleReady.AttachExternalCancellation(token);
+                    var server = ServerManager.Instance;
+                    var players = PlayerSpawnManager.Instance;
+                    var world = FindFirstObjectByType<MapObjNetworkRouter>();
+                    var playerRouter = FindFirstObjectByType<PlayerNetworkRouter>();
+                    var room = RoomHudSession.Instance;
+                    await UniTask.WaitUntil(() =>
+                        server != null && server.IsConnected && server.IsEnterRoom &&
+                        players != null && players.IsLocalPlayerReady &&
+                        room.HasInitialRoomMoney &&
+                        (world == null || world.IsRoomTriggerReady) &&
+                        (playerRouter == null || !playerRouter.HasPendingCostume(players.MyID)) &&
+                        RoomHudPresenter.Current != null && RoomHudPresenter.Current.IsRoomHudReady,
+                        PlayerLoopTiming.LastPostLateUpdate, token);
+
+                    if (_passwordInput != null) _passwordInput.gameObject.SetActive(false);
+                    UIManager.Hide<LobbyRouterUI>();
+                    ready = true;
+                }
+                catch (Exception exception)
+                {
+                    Debug.LogException(exception, this);
+                    ServerManager server = ServerManager.Instance;
+                    if (server != null && server.IsEnterRoom)
+                        await RoomTitleReturn.RunAsync();
+                    else
+                        server?.StopSessionAndHost();
+                }
+            });
+        }
+        catch (Exception exception)
+        {
+            Debug.LogException(exception, this);
+        }
+        finally
+        {
+            if (!ready) RoleSelectionUI.CompleteAdmission(false);
+            admissionResponse = null;
+        }
+
+        return ready;
+    }
     private void HandleInviteLobbyJoinRequested(ulong lobbyId)
     {
         if (this == null || !isActiveAndEnabled) return;
@@ -525,6 +571,7 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
                 server.StopSessionAndHost();
             }
 
+            admissionResponse?.TrySetResult(false);
             return;
         }
 
@@ -541,7 +588,11 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
 
         SpawnPlayer(packet.PlayerId);
         if (roleBodySlot != 0 && PlayerSpawnManager.Instance.TryGetPlayer(packet.PlayerId, out PlayerBrain localPlayer))
-            RoleSelectionUI.ApplyAdmittedRole(localPlayer, roleBodySlot);
+        {
+            UniTask role = RoleSelectionUI.ApplyAdmittedRole(localPlayer, roleBodySlot);
+            if (IsAdmitting) roleReady = role;
+            else role.Forget();
+        }
 
         //방에 2명 이상일 때만 이거 실행하도록 하기.
         if (packet.PlayerCnt >= 2)
@@ -549,8 +600,13 @@ public class LobbyRouterUI : SlotHandlerUIBase<LobbySlotData, LobbySlot>
             SpawnPlayer(packet.OtherPlayerId);
         }
 
-        UIManager.Hide<LobbyRouterUI>();
         RoomHudSession.Instance.SetRoomInfo(packet.RoomId, packet.PlayerId, packet.OtherPlayerId);
+        if (!IsAdmitting)
+        {
+            UIManager.Hide<LobbyRouterUI>();
+            return;
+        }
+        admissionResponse.TrySetResult(true);
     }
 
     private void SpawnPlayer(string playerId)

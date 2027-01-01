@@ -45,7 +45,11 @@ public class TitleScene : MonoBehaviour
     private readonly StringBuilder statusBuilder = new();
     private Button retryButton;
 
-    private void OnEnable() => Application.logMessageReceived += OnLogMessage;
+    private void OnEnable()
+    {
+        if (loadingPanel != null && loadingPanel.activeInHierarchy)
+            Application.logMessageReceived += OnLogMessage;
+    }
 
     private void OnDisable()
     {
@@ -70,9 +74,9 @@ public class TitleScene : MonoBehaviour
         }
         if (BTN_Exit != null) BTN_Exit.onClick.AddListener(QuitGame);
 
-        PrepareLoadingText();
+
         BTN_start.onClick.AddListener(OnClickStartBTN);
-        loadingPanel.SetActive(false);
+        if (loadingPanel != null) loadingPanel.SetActive(false);
 
         InitializeP2POnTitle();
     }
@@ -112,6 +116,7 @@ public class TitleScene : MonoBehaviour
 
     public void QuitGame()
     {
+        if (LoadingTransition.IsActive) return;
 #if UNITY_EDITOR
         UnityEditor.EditorApplication.isPlaying = false;
 #else
@@ -181,7 +186,7 @@ public class TitleScene : MonoBehaviour
 
     private void Update()
     {
-        if (!isLoading) return;
+        if (loadingPanel == null || !loadingPanel.activeInHierarchy || !isLoading) return;
         if (spinner != null) spinner.Rotate(0, 0, -rotateSpeed * Time.unscaledDeltaTime);
         if (Time.realtimeSinceStartup < nextStatusUpdateAt) return;
         nextStatusUpdateAt = Time.realtimeSinceStartup + .2f;
@@ -193,12 +198,11 @@ public class TitleScene : MonoBehaviour
         loadingPhase = phase;
         phaseStartedAt = Time.realtimeSinceStartup;
         Debug.Log($"[TitleLoading] {phase}");
-        RefreshLoadingText();
     }
 
     private void RefreshLoadingText()
     {
-        if (loadingStatusText == null) return;
+        if (loadingPanel == null || !loadingPanel.activeInHierarchy || loadingStatusText == null) return;
         float now = Time.realtimeSinceStartup;
         statusBuilder.Clear();
         statusBuilder.AppendLine($"Loading: {loadingPhase}");
@@ -234,7 +238,7 @@ public class TitleScene : MonoBehaviour
 
     void OnClickStartBTN()
     {
-        if (isLoading) return;
+        if (isLoading || LoadingTransition.IsActive) return;
         StartGameSequence().Forget();
     }
 
@@ -245,58 +249,56 @@ public class TitleScene : MonoBehaviour
         loadingStartedAt = Time.realtimeSinceStartup;
         latestLoadingIssue = null;
         sceneProgress = null;
-        retryButton.gameObject.SetActive(false);
         BTN_start.interactable = false;
-        loadingPanel.SetActive(true);
 
         try
         {
-            SetLoadingPhase("Waiting for tables");
-            DataManager data = FindFirstObjectByType<DataManager>();
-            if (data == null) throw new InvalidOperationException("DataManager is missing from the starting scene.");
-            if (data.HasLoadingFailed) data.InitWithProgress(null, null);
-            await WaitForInitialization(() => data.IsDataLoaded, () => data.LoadingError, token);
-            SetLoadingPhase("Waiting for Addressables / sprites");
-            ResourceManager resources = FindFirstObjectByType<ResourceManager>();
-            if (resources == null) throw new InvalidOperationException("ResourceManager is missing from the starting scene.");
-            if (resources.HasLoadingFailed) resources.Init().Forget(error => Debug.LogException(error));
-            await WaitForInitialization(() => resources.IsPreloaded, () => resources.LoadingError, token);
-
-            SetLoadingPhase($"Prewarming ingredient pools ({ingredientPrewarmCount} per prefab)");
-            // Give the diagnostic label a rendered frame before synchronous pool creation.
-            await UniTask.NextFrame(PlayerLoopTiming.LastPostLateUpdate, token);
-            IngredientSpawnProcessor.PrewarmIngredients(ingredientPrewarmCount);
-
-            foreach (var pair in _prewarmTargets)
+            await LoadingTransition.RunAsync(async () =>
             {
-                SetLoadingPhase($"Prewarming pool: {pair.Key} ({pair.Value})");
+                SetLoadingPhase("Waiting for tables");
+                DataManager data = FindFirstObjectByType<DataManager>();
+                if (data == null) throw new InvalidOperationException("DataManager is missing from the starting scene.");
+                if (data.HasLoadingFailed) data.InitWithProgress(null, null);
+                await WaitForInitialization(() => data.IsDataLoaded, () => data.LoadingError, token);
+                SetLoadingPhase("Waiting for Addressables / sprites");
+                ResourceManager resources = FindFirstObjectByType<ResourceManager>();
+                if (resources == null) throw new InvalidOperationException("ResourceManager is missing from the starting scene.");
+                if (resources.HasLoadingFailed) resources.Init().Forget(error => Debug.LogException(error));
+                await WaitForInitialization(() => resources.IsPreloaded, () => resources.LoadingError, token);
+                SetLoadingPhase($"Prewarming ingredient pools ({ingredientPrewarmCount} per prefab)");
+                // Give the loading animation a rendered frame before synchronous pool creation.
                 await UniTask.NextFrame(PlayerLoopTiming.LastPostLateUpdate, token);
-                if (!resources.TryGetAsset<GameObject>(pair.Key, out _))
-                    throw new InvalidOperationException($"Tool prefab is not loaded: {pair.Key}. Check its Addressables address.");
-                ObjectPoolManager pool = ObjectPoolManager.Instance;
-                int missing = Mathf.Max(0, pair.Value - pool.GetPooledCount(pair.Key));
-                if (missing > 0) pool.PrewarmPool(pair.Key, missing);
-            }
-            SetLoadingPhase("Loading MainScene");
-            if (!await LoadSceneAsync(MainSceneName))
-                throw new InvalidOperationException($"Scene could not be loaded: {MainSceneName}");
-
-            isLoading = false;
+                IngredientSpawnProcessor.PrewarmIngredients(ingredientPrewarmCount);
+                foreach (var pair in _prewarmTargets)
+                {
+                    SetLoadingPhase($"Prewarming pool: {pair.Key} ({pair.Value})");
+                    await UniTask.NextFrame(PlayerLoopTiming.LastPostLateUpdate, token);
+                    if (!resources.TryGetAsset<GameObject>(pair.Key, out _))
+                        throw new InvalidOperationException($"Tool prefab is not loaded: {pair.Key}. Check its Addressables address.");
+                    ObjectPoolManager pool = ObjectPoolManager.Instance;
+                    int missing = Mathf.Max(0, pair.Value - pool.GetPooledCount(pair.Key));
+                    if (missing > 0) pool.PrewarmPool(pair.Key, missing);
+                }
+                SetLoadingPhase("Loading MainScene");
+                if (!await LoadSceneAsync(MainSceneName))
+                    throw new InvalidOperationException($"Scene could not be loaded: {MainSceneName}");
+            });
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
-            // Scene activation destroys the title UI.
+            // The title object may be destroyed by scene activation.
         }
         catch (Exception error)
         {
-            if (this == null) return;
-            latestLoadingIssue = error.Message;
-            SetLoadingPhase("FAILED - see Latest issue");
-            Debug.LogException(error, this);
-            RefreshLoadingText();
-            isLoading = false;
-            BTN_start.interactable = true;
-            retryButton.gameObject.SetActive(true);
+            Debug.LogException(error);
+        }
+        finally
+        {
+            if (this != null)
+            {
+                isLoading = false;
+                BTN_start.interactable = true;
+            }
         }
     }
 
@@ -313,25 +315,36 @@ public class TitleScene : MonoBehaviour
         }
     }
 
+    /// <summary>Loads the destination and waits for the lobby UI to initialize.</summary>
     public async UniTask<bool> LoadSceneAsync(string sceneName)
     {
-        CancellationToken token = this.GetCancellationTokenOnDestroy();
-        AsyncOperation loadOp = SceneManager.LoadSceneAsync(sceneName);
-        if (loadOp == null) return false;
-        loadOp.allowSceneActivation = false;
-        while (loadOp.progress < .9f)
-        {
-            sceneProgress = $"Scene {sceneName}: {Mathf.Clamp01(loadOp.progress / .9f):P0}";
-            await UniTask.Yield(token);
-        }
+        AsyncOperation load = SceneManager.LoadSceneAsync(sceneName);
+        if (load == null) return false;
+        await load;
 
-        sceneProgress = $"Scene {sceneName}: 100% - activation delay (1s)";
-        await UniTask.Delay(TimeSpan.FromSeconds(1), ignoreTimeScale: true, cancellationToken: token);
-        sceneProgress = $"Scene {sceneName}: activating";
-        RefreshLoadingText();
-        loadOp.allowSceneActivation = true;
-        // Normal title destruction during activation must not cancel post-load pool setup.
-        while (!loadOp.isDone) await UniTask.Yield();
+        if (sceneName == MainSceneName)
+        {
+            try
+            {
+                Scene loaded = SceneManager.GetSceneByName(sceneName);
+                UICanvas lobbyCanvas = null;
+                foreach (GameObject root in loaded.GetRootGameObjects())
+                {
+                    lobbyCanvas = root.GetComponentInChildren<UICanvas>();
+                    if (lobbyCanvas != null) break;
+                }
+                if (lobbyCanvas == null)
+                    throw new InvalidOperationException("MainScene has no active UICanvas.");
+                using var timeout = new CancellationTokenSource();
+                using var timer = timeout.CancelAfterSlim(TimeSpan.FromSeconds(initializationTimeoutSeconds), DelayType.Realtime);
+                await lobbyCanvas.WaitForLobbyAsync(timeout.Token);
+            }
+            catch
+            {
+                await SceneManager.LoadSceneAsync("TitleScene");
+                throw;
+            }
+        }
         return true;
     }
 }

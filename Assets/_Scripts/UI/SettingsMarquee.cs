@@ -18,9 +18,10 @@ internal sealed class SettingsMarquee : MonoBehaviour, IPointerEnterHandler, IPo
     void IPointerEnterHandler.OnPointerEnter(PointerEventData eventData)
     {
         Stop();
+        string displayed = GameLocalization.Display(label.text);
         var margin = label.margin;
         float width = label.rectTransform.rect.width - margin.x - margin.z;
-        float overflow = label.GetPreferredValues(label.text, Mathf.Infinity, Mathf.Infinity).x - width;
+        float overflow = label.GetPreferredValues(displayed, Mathf.Infinity, Mathf.Infinity).x - width;
         if (width <= 0 || overflow <= 1) return;
 
         viewport = new GameObject("Marquee Viewport", typeof(RectTransform), typeof(RectMask2D));
@@ -42,7 +43,7 @@ internal sealed class SettingsMarquee : MonoBehaviour, IPointerEnterHandler, IPo
         text.alignment = TextAlignmentOptions.MidlineLeft;
         text.enableWordWrapping = false;
         text.raycastTarget = false;
-        text.text = label.text;
+        text.text = displayed;
         var rect = text.rectTransform;
         rect.anchorMin = Vector2.zero;
         rect.anchorMax = new Vector2(0, 1);

@@ -91,7 +91,11 @@ public class LobbyCreator : MonoBehaviour
                 throw new InvalidOperationException("ServerManager instance is missing.");
             }
 
-            bool started = await ServerManager.Instance.StartHostingAsync(roomName, roomPassword, isPublic);
+            LobbyRouterUI lobby = UIManager.Get<LobbyRouterUI>();
+            if (lobby == null) throw new InvalidOperationException("LobbyRouterUI is missing.");
+
+            bool started = await lobby.RunAdmissionAsync(token =>
+                ServerManager.Instance.StartHostingAsync(roomName, roomPassword, isPublic, token));
 
             if (!started)
             {
