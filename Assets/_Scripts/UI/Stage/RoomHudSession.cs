@@ -22,6 +22,7 @@ public sealed class RoomHudSession : MonoBehaviour
     private StageSelectionSession stages;
     private bool stageEndSoundPlayed;
     public RoomHudState State { get; } = new();
+    internal bool HasInitialRoomMoney { get; private set; }
     public LobbyHudState Lobby { get; } = new();
     public StageLogCollector StageLogs { get; } = new();
     public int PendingMoneyPacketCount { get; private set; }
@@ -108,6 +109,7 @@ public sealed class RoomHudSession : MonoBehaviour
 
     private void ResetRoom()
     {
+        HasInitialRoomMoney = false;
         State.ResetRoom();
         StageLogs.Reset();
         stageEndSoundPlayed = false;
@@ -156,6 +158,7 @@ public sealed class RoomHudSession : MonoBehaviour
     private void OnRoomMoney(ReadOnlyMemory<byte> bytes)
     {
         int total = PacketSerializer.Deserialize<RoomMoneyPacket>(bytes).Money;
+        HasInitialRoomMoney = true;
         if (State.ApplyMoney(total)) Changed?.Invoke();
     }
 

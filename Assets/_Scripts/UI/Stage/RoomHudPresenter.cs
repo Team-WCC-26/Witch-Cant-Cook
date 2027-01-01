@@ -4,6 +4,9 @@ using UnityEngine;
 // Loads existing prefabs; never constructs UI controls or a Canvas at runtime.
 public sealed class RoomHudPresenter : MonoBehaviour
 {
+    internal static RoomHudPresenter Current { get; private set; }
+    internal bool IsRoomHudReady => !switching && shownMode == 1;
+
     private RoomHudSession session;
     private StageReturnFlow returnFlow;
     private UIManager manager;
@@ -21,6 +24,7 @@ public sealed class RoomHudPresenter : MonoBehaviour
 
     private void OnEnable()
     {
+        Current = this;
         session = RoomHudSession.Instance;
         session.Changed += OnChanged;
         returnFlow = StageReturnFlow.Instance;
@@ -31,6 +35,7 @@ public sealed class RoomHudPresenter : MonoBehaviour
 
     private void OnDisable()
     {
+        if (Current == this) Current = null;
         if (session != null) session.Changed -= OnChanged;
         if (returnFlow != null) returnFlow.Changed -= OnChanged;
     }
