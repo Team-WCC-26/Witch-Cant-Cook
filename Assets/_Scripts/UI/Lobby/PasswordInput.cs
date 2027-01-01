@@ -25,6 +25,7 @@ public class PasswordInput : MonoBehaviour
 
     public void InitInfo(string name, string id)
     {
+        GameLocalization.KeepOriginal(_nameTxt);
         _nameTxt.text = name;
         _id = id;
         _passwordInput.SetTextWithoutNotify(string.Empty);

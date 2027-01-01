@@ -14,6 +14,7 @@ public sealed class FeatureRevealPopup : MonoBehaviour
     private DrivenRectTransformTracker layoutTracker;
     private TMP_Text confirmLabel;
     private string confirmText;
+    private TMP_Text caption;
 
     internal bool IsConfigured => instructionImage != null && confirmButton != null;
 
@@ -54,6 +55,50 @@ public sealed class FeatureRevealPopup : MonoBehaviour
         instructionImage.sprite = image;
         instructionImage.enabled = image != null;
         gameObject.SetActive(true);
+    }
+
+    private void LateUpdate()
+    {
+        if (!Application.isPlaying || instructionImage == null) return;
+        string text = instructionImage.sprite == null ? string.Empty :
+            GameLocalization.DisplayKey("tutorial." + instructionImage.sprite.name);
+        if (text.Length == 0)
+        {
+            if (caption != null) caption.transform.parent.gameObject.SetActive(false);
+            return;
+        }
+
+        if (caption == null && confirmLabel != null)
+        {
+            var background = new GameObject("Tutorial Caption", typeof(RectTransform), typeof(Image));
+            background.transform.SetParent(instructionImage.transform, false);
+            var rect = (RectTransform)background.transform;
+            rect.anchorMin = new Vector2(.03f, .02f);
+            rect.anchorMax = new Vector2(.97f, .2f);
+            rect.offsetMin = rect.offsetMax = Vector2.zero;
+            var image = background.GetComponent<Image>();
+            image.color = new Color32(58, 37, 28, 255);
+            image.raycastTarget = false;
+
+            caption = new GameObject("Text", typeof(RectTransform), typeof(TextMeshProUGUI))
+                .GetComponent<TextMeshProUGUI>();
+            caption.transform.SetParent(rect, false);
+            caption.rectTransform.anchorMin = Vector2.zero;
+            caption.rectTransform.anchorMax = Vector2.one;
+            caption.rectTransform.offsetMin = new Vector2(14, 5);
+            caption.rectTransform.offsetMax = new Vector2(-14, -5);
+            caption.font = confirmLabel.font;
+            caption.fontSize = confirmLabel.fontSize;
+            caption.fontSizeMin = 12;
+            caption.fontSizeMax = confirmLabel.fontSize;
+            caption.enableAutoSizing = true;
+            caption.alignment = TextAlignmentOptions.Center;
+            caption.raycastTarget = false;
+        }
+        if (caption == null) return;
+        caption.transform.parent.gameObject.SetActive(true);
+        caption.gameObject.SetActive(true);
+        caption.text = text;
     }
 
     internal void SetWaiting(bool waiting)

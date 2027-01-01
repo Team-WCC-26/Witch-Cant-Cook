@@ -91,9 +91,12 @@ public sealed class SettingsUI : UIBase
         var language = panel.Find("General Page/한국어 Field").GetComponent<Button>();
         var languageLabel = language.transform.parent.Find("한국어").GetComponent<TMP_Text>();
         string[] languages = { "한국어", "English" };
+        languageIndex = GameLocalization.Language;
+        languageLabel.text = languages[languageIndex];
         language.onClick.AddListener(() => Choose(language.transform, languageLabel, languages, index =>
         {
             languageIndex = index;
+            GameLocalization.SelectLanguage(index);
             languageLabel.text = languages[index];
         }, languageIndex));
         Transform page = panel.Find("Display Page");

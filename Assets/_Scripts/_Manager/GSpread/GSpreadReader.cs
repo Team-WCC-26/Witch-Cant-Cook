@@ -24,6 +24,7 @@ public class GSpreadReader : Singleton<GSpreadReader>
 
     public string LoadingStatus { get; private set; } = "Waiting to initialize";
 
+    [SerializeField] private string localizationTsvUrl;
     private Task<bool> initTask;
 
     [NonSerialized] public bool isInit = false;
@@ -36,6 +37,7 @@ public class GSpreadReader : Singleton<GSpreadReader>
 
     private async void Start()
     {
+        GameLocalization.ConfigureSheet(localizationTsvUrl, (int)timeoutSeconds);
         if (!autoInitOnPlay) return;
 
         // Awake 순서/도메인 리로드 옵션 대응용: 1프레임 지연
