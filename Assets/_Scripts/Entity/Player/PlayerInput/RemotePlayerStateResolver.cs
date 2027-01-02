@@ -18,6 +18,7 @@ public sealed class RemotePlayerStateResolver : PlayerStateResolver
     // Reset remote tracking for a stage transition.
     public void ResetForStageReturn(Pose pose)
     {
+        brain.Carry.Disconnect();
         brain.Health.SetRagdollActive(false);
         targetPosition = pose.position;
         targetRotation = pose.rotation;
@@ -297,6 +298,7 @@ public sealed class RemotePlayerStateResolver : PlayerStateResolver
     public void ApplyRemoteState(PlayerCombinedState remoteState)
     {
         SetCurrentState(remoteState);
+        brain.Carry.Receive(remoteState);
         if (remoteState.PhysicalMode == PlayerPhysicalMode.Ragdoll)
             brain.Health.SetRagdollActive(true);
         else if (!brain.ActionController.IsRagdollActive)

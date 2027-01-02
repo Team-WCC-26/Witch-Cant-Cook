@@ -38,6 +38,7 @@ public sealed class LocalPlayerStateResolver : PlayerStateResolver
 
         Vector2 moveDir = brain.Input.RawMoveDir;
         bool isRun = brain.Input.RawIsRunning;
+        if (brain.Carry.Lifting) moveDir = Vector2.zero;
 
         if (physicalMode != PlayerPhysicalMode.Default || brain.Input.IsInputBlocked)
         {
@@ -69,6 +70,7 @@ public sealed class LocalPlayerStateResolver : PlayerStateResolver
         PlayerPhysicalMode physicalMode = physicalFSM.CurrentMode;
 
         Vector2 moveDir = CurrentState.MoveDir;
+        if (brain.Carry.Lifting) moveDir = Vector2.zero;
         bool isRun = CurrentState.IsRun;
         EntityCategory heldEntityCategory = ResolveHeldEntityCategory();
         bool jumpRequested = ConsumeJumpRequest(physicalMode);
@@ -107,6 +109,7 @@ public sealed class LocalPlayerStateResolver : PlayerStateResolver
 
     public void ResetForRespawn()
     {
+        brain.Carry.Disconnect();
         physicalFSM.ResetForRespawn();
         pendingJumpRequested = false;
         isJumpLocked = false;
@@ -149,10 +152,23 @@ public sealed class LocalPlayerStateResolver : PlayerStateResolver
         return SendMovementPacket(true);
     }
 
+    internal void SendCarrySnapshot()
+    {
+        sendTimer = 0f;
+        _ = SendMovementPacket();
+    }
+
     private UniTask SendMovementPacket(bool ejectPan = false)
     {
         PlayerCombinedState outgoingState = CurrentState;
-        if (ejectPan)
+        if (!ejectPan && brain.Carry.Signal != PlayerInteraction.None &&
+            CurrentState.PhysicalMode == PlayerPhysicalMode.Default && !brain.Interact.IsHolding)
+        {
+            outgoingState = new PlayerCombinedState(CurrentState.PhysicalMode,
+                brain.Carry.Lifting ? Vector2.zero : CurrentState.MoveDir,
+                CurrentState.IsRun, brain.Carry.Signal);
+        }
+        else if (ejectPan)
         {
             // A one-shot Drop in the movement snapshot is the existing server pan-eject command.
             outgoingState = new PlayerCombinedState(
@@ -184,6 +200,7 @@ public sealed class LocalPlayerStateResolver : PlayerStateResolver
             ? brain.CameraController.YawRotation
             : brain.transform.rotation;
         Vector3 position = brain.PhysicsPos;
+        if (brain.Carry.Lifting) facingRotation = brain.Carry.Facing;
 
         // Reuse the existing special-action snapshot marker; no new wire format is required.
         bool endingRocket = Time.time < rocketEndSnapshotUntil;
@@ -245,6 +262,7 @@ public sealed class LocalPlayerStateResolver : PlayerStateResolver
     private bool ConsumeJumpRequest(PlayerPhysicalMode physicalMode)
     {
         bool jumpRequested =
+            !brain.Carry.Active &&
             physicalMode == PlayerPhysicalMode.Default
             && !brain.Input.IsInputBlocked && !brain.Input.IsMovementBlocked
             && pendingJumpRequested

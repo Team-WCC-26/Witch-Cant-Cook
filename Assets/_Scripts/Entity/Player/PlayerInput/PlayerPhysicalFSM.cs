@@ -2,9 +2,9 @@ using UnityEngine;
 
 public class PlayerPhysicalFSM
 {
+    private const float RagdollRespawnTimeout = 15f;
     private readonly PlayerBrain brain;
 
-    private const float RespawnStunMultiplier = 2f;
     private float recoveryElapsed;
     private bool isRecoveryPaused;
 
@@ -28,11 +28,11 @@ public class PlayerPhysicalFSM
                 {
                     SetMode(PlayerPhysicalMode.Default);
                 }
-                else if (!isRecoveryPaused && RoomHudSession.Instance.State.IsStageRunning &&
+                else if (!brain.Carry.Attached && !isRecoveryPaused && RoomHudSession.Instance.State.IsStageRunning &&
                     StageReturnFlow.Instance.State.Phase == StageReturnPhase.Playing && !StageReturnFlow.IsInputBlocked)
                 {
                     recoveryElapsed += Time.fixedDeltaTime;
-                    if (recoveryElapsed >= brain.RagdollStunDuration * RespawnStunMultiplier)
+                    if (recoveryElapsed >= RagdollRespawnTimeout)
                     {
                         recoveryElapsed = 0f;
                         PlayerSpawnManager.Instance?.RespawnPlayer(brain.PlayerId);

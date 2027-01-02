@@ -133,6 +133,12 @@ public class PlayerMovement
 
     public void Move(Vector2 moveInput, bool isRun)
     {
+        if (brain.Carry.Lifting)
+        {
+            Stop();
+            return;
+        }
+
         Quaternion moveRotation =
             brain.CameraController != null
             && brain.CameraController.isActiveAndEnabled

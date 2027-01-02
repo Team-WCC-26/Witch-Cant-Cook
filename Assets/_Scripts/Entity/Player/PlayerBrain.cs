@@ -101,7 +101,7 @@ public sealed class PlayerBrain : MonoBehaviour
     [field: Header("Health")]
     [field: SerializeField, Min(0f)] public float MaxHealth { get; private set; } = 100f;
     [field: SerializeField, Min(0f)] public float DamageCooldown { get; private set; } = 0.2f;
-    [field: SerializeField, Min(0f)] public float RagdollStunDuration { get; private set; } = 2f;
+    [field: SerializeField, Min(0f)] public float RagdollStunDuration { get; private set; } = 10f;
 
     #endregion
 
@@ -126,6 +126,8 @@ public sealed class PlayerBrain : MonoBehaviour
         : Rb != null ? Rb.position : transform.position;
     public Vector3 VisualPos => Body != null ? Body.VisualPos : transform.position;
     public PlayerInteract Interact => interact;
+    internal PlayerCarry Carry { get; private set; }
+    [field: SerializeField] internal AnimationClip CarryPassengerClip { get; private set; }
     public PlayerThrowTracker ThrowTrajectory { get; private set; }
     public PlayerStateResolver StateResolver => stateResolver;
     public Camera PlayerCam => playerCamera;
@@ -158,6 +160,7 @@ public sealed class PlayerBrain : MonoBehaviour
             Glow.enabled = false;
 
         Body = new PlayerBodyContext(this);
+        Carry = new PlayerCarry(this);
         actionController = new PlayerActionController(this);
         EnsureInteractionCasts();
         interact = new PlayerInteract(this);
@@ -179,7 +182,9 @@ public sealed class PlayerBrain : MonoBehaviour
 #endif
 
         stateResolver.UpdateTick();
-        interact.Handle(stateResolver.CurrentState.Interaction);
+        Carry.Tick();
+        if (!Carry.Handle(stateResolver.CurrentState.Interaction))
+            interact.Handle(stateResolver.CurrentState.Interaction);
         actionController.UpdateTick(stateResolver.CurrentState);
     }
 
@@ -190,6 +195,7 @@ public sealed class PlayerBrain : MonoBehaviour
 
     private void OnDisable()
     {
+        Carry?.Disconnect();
         interact?.CancelThrowPreparation();
     }
 
@@ -198,6 +204,7 @@ public sealed class PlayerBrain : MonoBehaviour
         if (!isInitialized) return;
 
         stateResolver.FixedTick();
+        Carry.FixedTick();
         actionController.FixedTick(stateResolver.CurrentState);
     }
 

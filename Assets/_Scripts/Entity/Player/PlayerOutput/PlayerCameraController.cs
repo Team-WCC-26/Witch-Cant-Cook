@@ -160,7 +160,7 @@ public sealed class PlayerCameraController : MonoBehaviour
 
         if (brain.Animator != null && brain.Animator.enabled)
         {
-            brain.Animator.transform.rotation = yawRotation;
+            brain.Animator.transform.rotation = brain.Carry.Lifting ? brain.Carry.Facing : yawRotation;
         }
 
         if (brain.ItemPoint != null)

@@ -160,7 +160,7 @@ public class PlayerRagdollController
     // Apply remote tracking or the local launch gravity.
     public void FixedTick()
     {
-        if (!isRagdoll || pelvisBody == null) return;
+        if (!isRagdoll || pelvisBody == null || brain.Carry.Attached) return;
         if (brain.StateResolver is RemotePlayerStateResolver)
         {
             FollowRemotePelvis();
@@ -203,7 +203,7 @@ public class PlayerRagdollController
             return false;
         }
 
-        if (!IsStableForRecovery())
+        if (!brain.Carry.Attached && !brain.Carry.Released && !IsStableForRecovery())
         {
             recoveryUnstableTime += deltaTime;
             if (recoveryUnstableTime > RecoverySettleDuration) recoveryStableTime = 0f;
@@ -219,6 +219,8 @@ public class PlayerRagdollController
     public void Recover()
     {
         if (!isRagdoll) return;
+        bool carried = brain.Carry.Attached;
+        brain.Carry.Recover();
         Vector3 recoveryPos = PhysicsPos;
         if (pelvisBody != null && Physics.Raycast(pelvisBody.position + Vector3.up * RecoveryGroundDistance,
             Vector3.down, out RaycastHit groundHit, 3f, brain.GroundLayerMask.value & recoveryGroundMask,
@@ -249,6 +251,7 @@ public class PlayerRagdollController
             brain.Rb.useGravity = rootUsedGravity;
         }
         brain.Animator.enabled = true;
+        if (carried) brain.Animator.Play("Base Layer.Idle", 0, 0f);
         brain.Col.enabled = rootColliderEnabled;
         Physics.SyncTransforms();
 

@@ -40,6 +40,16 @@ public sealed class InteractionUI : UIBase
         bool blocked = player.Input == null || player.Input.IsInputBlocked ||
             player.StateResolver.CurrentState.PhysicalMode != PlayerPhysicalMode.Default ||
             (player.Rocket != null && player.Rocket.IsFlying);
+        if (!blocked && player.Carry.Active)
+        {
+            ApplyActions(player.Carry.Lifting ? string.Empty : "내려놓기", string.Empty);
+            return;
+        }
+        if (!blocked && player.Carry.AimTarget() != null)
+        {
+            ApplyActions("안기", string.Empty);
+            return;
+        }
         CatchableObj heldObject = player.Interact.HeldObj;
         SetContext(heldObject, blocked ? null : player.Interact.FindInteractTarget(), blocked,
             player.Interact.IsPreparingThrow);
